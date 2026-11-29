@@ -37,8 +37,8 @@ def cloud_config(environment=None):
         env=env,
         capture_output=True,
         text=True,
-        check=True,
     )
+    assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
