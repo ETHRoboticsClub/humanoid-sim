@@ -1,15 +1,11 @@
-# G1 Isaac Lab setup on the L40S instance
+# G1 Isaac Lab setup on a cloud GPU instance
 
 Run the `sky/cluster` commands from a humanoid-sim checkout with `CONTROLS_DIR` set to the
 Controls checkout ([cluster setup](README.md)).
 
-For a new deployment, use the shared [cloud teleop setup](README.md)
-and its [agentic setup procedure](agentic-setup.md).
-This page records the original L40S session; its instance names, source
-revisions and network addresses are historical examples.
-
-This guide reproduces the cloud simulation setup used on 2026-10-28: a Unitree
-G1 on flat ground, SONIC inference and Isaac rendering on an AWS instance, and a
+For the automated deployment, use the shared [cloud teleop setup](README.md)
+and its [agentic setup procedure](agentic-setup.md). This page is the manual setup:
+a Unitree G1 on flat ground, SONIC inference and Isaac rendering on an AWS instance, and a
 local PICO headset connected through SSH. It operates a simulated robot only.
 For the short operator workflow, see
 [Using humanoid-webui with Isaac Lab](webui.md).
@@ -23,7 +19,7 @@ each time an operator reconnects.
 | --- | --- |
 | PICO headset | XRoboToolkit app, controllers and body tracking from the feet trackers. |
 | Operator PC | 5 GHz Wi-Fi hotspot, SSH tunnels, local humanoid-webui and browser. |
-| L40S instance | Controls/Robot API, G1 physics, SONIC, XRoboToolkit PC Service and SDK, teleop bridge, Isaac renderer and noVNC. |
+| GPU instance | Controls/Robot API, G1 physics, SONIC, XRoboToolkit PC Service and SDK, teleop bridge, Isaac renderer and noVNC. |
 
 ```mermaid
 flowchart LR
@@ -45,119 +41,14 @@ same simulated plant; it does not run a second physics simulation. The PC does
 not need Isaac, SONIC or the XRoboToolkit PC Service installed locally.
 CloudXR and the IsaacCapture/Isaac Teleop client are not used in this pipeline.
 
-## Recorded deployment
-
-| Item | Value used in this session |
-| --- | --- |
-| SkyPilot API | `https://sky.ethrobotics.ch` |
-| Cluster / SSH alias | `g1-l40s-teleop` |
-| Instance | AWS `g6e.2xlarge`, on-demand, 8 vCPUs, 64 GiB RAM, one L40S, 300 GB disk |
-| Region / zone | `us-east-2` / `us-east-2c` (Ohio) |
-| Public IP at deployment | `18.216.145.113`; resolve it again after an instance restart |
-| Robot ID in this session | `ip-172-31-34-128`; the API discovers it automatically |
-| Remote Controls directory | `~/ethrc-deployment/source/controls` |
-| NVIDIA driver | `580.159.04` |
-| Robot description | `g1_29dof_with_hand_rev_1_0_description` |
-| Default scene / support | `empty` / suspended from the simulated gantry |
-| Policy | `gear-sonic-v1.1` |
-
-The compatible source set was:
-
-| Repository | Revision |
-| --- | --- |
-| Controls deployed source | `9f999978e4ed117a333d748d2ecbd13a9595f876` |
-| `third_party/humanoid-sim` | `ba994136a9c88129352dc12dcf95507c73443cf7` |
-| humanoid-webui | `ddf4c484af6aaf0ad8ccd856de0e4c76287a489b` |
-| humanoid-urdf | `3648bd15169937b621feea79027f8ed17bd5de91` |
-
-The simulator revision includes fixes for rendering while paused and for stale
-drive feedback after Reset. Keep these fixes when selecting a newer revision.
-The existing Controls GPU image was built at `99405c42a0dfd89f327e0dd7b7cdd58265e8b187`
-and the teleop image at `e6ac89128c18f04b7deb35b9e2e77acdcbd8d2c5`; the simulator
-runs the pinned source through its editable source mount. Record both image
-provenance and source revisions, rather than treating the checkout HEAD as the
-revision of every running image. A fresh deployment below builds all images
-from its selected source set.
-
-## Connection measurements
-
-### Stockholm over Starlink
-
-Tested Stockholm only: `europe-rtx6000` (`16.170.168.100`). These measurements
-describe the operator's Starlink connection to that instance at the time of
-testing, not the Ohio L40S deployment above.
-
-| Round-trip latency | Median | p99 | Failed probes |
-| --- | ---: | ---: | ---: |
-| TCP echo | 49 ms | 149 ms | 0/500 |
-| UDP echo | 50 ms | 177 ms | 1/500 |
-
-TCP bandwidth, using four parallel streams:
-
-- Upload to Stockholm: **3.8 Mbit/s**
-- Download from Stockholm: **36.0 Mbit/s**
-
-TCP retransmissions occurred in both directions.
-
-Retested Stockholm using the same method:
-
-| Metric | Before | Retest |
-| --- | ---: | ---: |
-| TCP median RTT | 49 ms | 31 ms |
-| TCP p99 RTT | 149 ms | 240 ms |
-| UDP median RTT | 50 ms | 32 ms |
-| UDP p99 RTT | 177 ms | 179 ms |
-| TCP upload to Stockholm | 3.8 Mbit/s | 76.3 Mbit/s |
-| TCP download from Stockholm | 36.0 Mbit/s | 24.1 Mbit/s |
-
-The retest used 500 probes per protocol: zero TCP failures and one UDP loss.
-
-### US East L40S over the operator machine's Wi-Fi
-
-Measured from the operator machine's Wi-Fi to `isaac-lab-teleop`
-(`54.80.61.36`), the US East L40S instance.
-
-| Protocol | Median RTT | p99 RTT | Timeouts |
-| --- | ---: | ---: | ---: |
-| TCP | 118 ms | 244 ms | 0/500 |
-| UDP | 122 ms | 311 ms | 1/500 |
-
-Latency used 64-byte echoes; UDP percentiles exclude the timed-out packet.
-
-RTT comparison for the US East instance (all latency values in milliseconds):
-
-| Protocol | Run | Minimum | Median | p95 | p99 | Maximum | Timeouts |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| TCP | Previous | 101.3 | 117.9 | 187.4 | 244.0 | 474.9 | 0/500 |
-| TCP | Latest | 99.8 | 103.1 | 249.6 | 307.4 | 418.5 | 0/500 |
-| UDP | Previous | 100.5 | 121.9 | 245.8 | 311.0 | 413.0 | 1/500 |
-| UDP | Latest | 99.5 | 104.4 | 250.3 | 376.1 | 487.8 | 1/500 |
-
-| Protocol | Upload to server | Download from server |
-| --- | ---: | ---: |
-| TCP | 4.1 Mbit/s | 5.7 Mbit/s |
-| UDP | 24.1 Mbit/s, 3.5% loss at 25 Mbit/s offered | 99.5 Mbit/s, 0.48% loss at 100 Mbit/s offered |
-
-Higher UDP upload rates caused heavy loss: about 40% at 50 Mbit/s offered.
-
-### Frankfurt — RTX Pro 6000 (`g7e.4xlarge`)
-
-Direct connection, 500 probes per protocol.
-
-| Protocol | Median RTT | p95 RTT | p99 RTT | Lost probes |
-| --- | ---: | ---: | ---: | ---: |
-| TCP | 9.8 ms | 104.9 ms | 164.8 ms | 0/500 |
-| UDP | 9.3 ms | 31.5 ms | 121.2 ms | 0/500 |
-
 ## 1. Prepare the local sources and tools
 
 Use Linux with Git, Git LFS, `uv`, Bun, OpenSSH and an authenticated SkyPilot
-client. This session used SkyPilot `0.14.1` and Bun `1.4.3`. The PC needs a
-5 GHz hotspot-capable Wi-Fi adapter and a working internet uplink; we used two
-Wi-Fi adapters so creating the hotspot did not disconnect the cloud connection.
+client. The PC needs a 5 GHz hotspot-capable Wi-Fi adapter and a working internet
+uplink; a second Wi-Fi adapter keeps the cloud connection up while the hotspot runs.
 
-Use a reviewed Controls revision containing both the L40S deployment and the
-dataset-recording backend, with humanoid-webui beside it. For a fresh local
+Use a reviewed Controls revision containing the dataset-recording backend, with
+humanoid-webui beside it. For a fresh local
 checkout after that integration is merged, clone Controls and its pinned
 submodules:
 
@@ -189,7 +80,7 @@ If humanoid-webui is missing, clone and select the compatible revision:
 
 ```bash
 git clone git@github.com:ETHRoboticsClub/humanoid-webui.git "$G1_WEBUI_DIR"
-git -C "$G1_WEBUI_DIR" checkout --detach ddf4c484af6aaf0ad8ccd856de0e4c76287a489b
+git -C "$G1_WEBUI_DIR" checkout --detach <compatible-revision>
 ```
 
 Check the existing WebUI revision instead if it is already present. For a new
@@ -201,8 +92,7 @@ an established deployment.
 
 For an existing running session, check `sky status --refresh` and reuse it.
 For a new deployment, the committed
-[SkyPilot task](../../sky/cluster/l40s.sky.yaml) selects the instance above.
-The final session used Ohio after the earlier Europe-region attempts.
+[SkyPilot task](../../sky/cluster/l40s.sky.yaml) selects an L40S instance.
 
 **Operator PC, Controls repository root:**
 
@@ -217,8 +107,7 @@ ssh g1-l40s-teleop
 ```
 
 The explicit autostop command sets a six-hour limit even while SSH or jobs are
-active. It was necessary with this client/server combination despite the YAML
-setting. Run it once at session provisioning; repeating it resets the timer.
+active. Run it once after provisioning; repeating it resets the timer.
 The bootstrap prepares Docker, NVIDIA Container Toolkit and display packages;
 it does not start the simulator. Only SSH needs public ingress.
 
@@ -394,7 +283,7 @@ Set the two checkout paths explicitly if this is a new terminal. The build
 generates API bindings from this Controls checkout. For an unchanged, already
 built WebUI, only the preview command is needed. Keep its terminal running.
 Do not start `bun run stack:up`: that creates another local test runtime rather
-than connecting this browser to the L40S.
+than connecting this browser to the instance.
 
 | Open on the operator PC | Purpose |
 | --- | --- |
@@ -416,7 +305,7 @@ noVNC view are separate; a model-fetch error does not by itself mean Isaac faile
    profile is `USB-Hotspot`, adapter `wlxec750c68bb7d`; the independent uplink
    uses `wlxec750c68cab5`. Adapter names will differ on another PC.
 2. Connect the PICO to that hotspot. Verify the PC address; do not assume the
-   headset's address is `10.42.0.1`. In this session the headset used `10.42.0.57`.
+   headset's address is `10.42.0.1`.
 3. Start the dedicated headset tunnel below and leave it running.
 4. In WebUI **Run**, acquire the lease, select **XRoboToolkit**, and click
    **Start XRoboToolkit**. Selecting its radio button alone does not start it.
@@ -444,7 +333,7 @@ does not listen directly to the PC's SSH tunnel.
 
 SSH local forwarding does not carry UDP. That is compatible with this tested
 path because XRoboToolkit tracking uses TCP; UDP `29888` is discovery, which
-we bypass by entering the PC address manually. No public cloud port `63901`,
+entering the PC address manually bypasses. No public cloud port `63901`,
 VNC port or API port is needed. The instance's HTTPS **ingress** is the reverse
 proxy in front of the Robot API, reached through SSH; it is distinct from an
 AWS security-group inbound rule. If the PC firewall blocks the headset, allow
@@ -536,24 +425,7 @@ For a later session, start the retained instance with `sky start`, refresh Sky
 status/SSH configuration, establish that session's autostop, and repeat steps
 5–8 with the existing source and images. Check the display service after boot.
 
-## Evidence and remaining limits
+## Related Controls docs
 
-During this session, SONIC GPU execution, concurrent noVNC viewing, gantry
-lowering/release, real PICO tracking and accepted/applied teleop input were
-observed. The reset-feedback CUDA regression failed on the old code and passed
-on the fix; two subsequent live WebUI Reset → Arm trials kept the G1 upright.
-The renderer's paused-pose behavior was also checked in the live viewer.
-
-This does not yet establish a complete headset-motion-to-robot-motion acceptance
-test. Remaining work includes capture-to-execution latency/backlog measurement,
-coordinate/floor calibration, exact headset/app/tracker versions, and mode and
-disconnect/recovery checks. Controller tracking was intermittent in the latest
-tracking check. Browser lease/renewal failures and the gain-reservation recovery
-defect were also observed. Full adversarial timing/isolation qualification was
-explicitly deferred for this basic remote simulation trial; this is not a
-physical-robot readiness claim.
-
-The detailed execution checkpoint is in `plan.md` (not in the repository). Deployment evidence
-is under `~/ethrc-deployment/evidence` on the instance and `.work/l40s` in the
-task Controls checkout. Module contracts remain in [teleop](https://github.com/ETHRoboticsClub/ETHRC-Humanoid-Controls/blob/master/docs/teleop.md),
+Module contracts are in [teleop](https://github.com/ETHRoboticsClub/ETHRC-Humanoid-Controls/blob/master/docs/teleop.md),
 [SONIC](https://github.com/ETHRoboticsClub/ETHRC-Humanoid-Controls/blob/master/docs/sonic.md) and [simulator bringup](https://github.com/ETHRoboticsClub/ETHRC-Humanoid-Controls/blob/master/docs/sim-bringup.md).

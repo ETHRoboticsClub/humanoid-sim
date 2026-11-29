@@ -21,8 +21,7 @@ XRoboToolkit for tracking.
 Use the [agentic setup procedure](agentic-setup.md) for the ordered commands,
 machine boundaries, verification and handoff. This page is the shared setup
 reference for all supported cloud GPU hosts; the
-[L40S deployment record](g1-setup.md) preserves the old
-session's revisions and measurements.
+[G1 manual setup](g1-setup.md) runs the same stack step by step.
 
 Start an instance independently in any European region offering a compatible
 GPU, then run this from clean, committed humanoid-sim and Controls checkouts on the operator PC:
@@ -434,9 +433,7 @@ is rejected and reconnect deliberately before resuming input.
 
 The startup entrypoints are covered by command-boundary tests for packaging,
 setup/reuse, failed stages and tunnel cleanup. Full end-to-end execution of the
-new entrypoints on a supported GPU with a live headset is still pending; the
-historical L40S session is evidence for the underlying stack, not this new
-automation. The resource-isolation measurements described above remain required.
+new entrypoints on a supported GPU with a live headset is still pending. The resource-isolation measurements described above remain required.
 
 ## Stop the session
 
