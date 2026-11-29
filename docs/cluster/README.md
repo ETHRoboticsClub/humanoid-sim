@@ -425,11 +425,7 @@ disconnect recovery still require a live headset check: confirm fresh tracking,
 observe capture-to-execution age, disconnect the headset, verify stale tracking
 is rejected and reconnect deliberately before resuming input.
 
-## Validation of the startup scripts
-
-The startup entrypoints are covered by command-boundary tests for packaging,
-setup/reuse, failed stages and tunnel cleanup. Full end-to-end execution of the
-new entrypoints on a supported GPU with a live headset is still pending. The resource-isolation measurements described above remain required.
+The resource-isolation measurements described above remain required.
 
 ## Stop the session
 

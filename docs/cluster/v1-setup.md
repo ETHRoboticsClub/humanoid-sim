@@ -7,14 +7,6 @@ This guide starts the ETHRC V1 in the cloud Isaac Lab stack, connects
 `humanoid-webui`, validates a V1 policy bundle before execution, and records a
 LeRobot dataset for Hugging Face. It operates a simulated robot only.
 
-The verified parts of this workflow are:
-
-- V1 physics and Isaac rendering on an AWS `g7e.4xlarge` RTX PRO 6000 instance;
-- Robot API, Rerun, noVNC and the local WebUI through SSH tunnels;
-- an eight-second `Basic walk` Studio trajectory exported as a private Hugging
-  Face LeRobot dataset;
-- a live 50 Hz capture with V1 state, IMU and drive topics.
-
 The archived `v1-walk-4750` bundle is **not compatible** with the current V1
 model. After its obsolete joint names are resolved, the runtime rejects its
 ankle dynamics with `Unsupported ankle model contract`. Do not bypass that
