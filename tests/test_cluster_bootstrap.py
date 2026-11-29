@@ -30,7 +30,8 @@ elif tool == 'nvidia-smi':
     if os.environ.get('NO_DRIVER'): sys.exit(9)
     print('L40S, driver, memory')
 elif tool == 'dpkg-query':
-    if args[-1] == 'docker-ce-cli': sys.exit(1)
+    if args[-1] == 'docker-ce-cli' or args[-1] == os.environ.get('UNKNOWN_PACKAGE'): sys.exit(1)
+    if os.environ.get('DPKG_BROKEN'): sys.exit(2)
     print('installed', end='')
 elif tool == 'docker':
     if args[:2] == ['compose', 'version'] and os.environ.get('NO_COMPOSE') and not pathlib.Path(os.environ['CALLS'] + '.compose').exists(): sys.exit(1)
@@ -128,4 +129,18 @@ def test_missing_distribution_compose_plugin_is_installed(tmp_path):
 def test_missing_driver_stops_before_package_or_daemon_changes(tmp_path):
     result, calls = bootstrap(tmp_path, NO_DRIVER="1")
     assert result.returncode == 9
+    assert not any(call[0] in ("apt-get", "systemctl", "usermod") for call in calls)
+
+
+def test_an_unknown_package_is_installed(tmp_path):
+    result, calls = bootstrap(tmp_path, UNKNOWN_PACKAGE="xauth")
+    assert result.returncode == 0, result.stderr
+    install = next(call for call in calls if call[:2] == ["apt-get", "install"])
+    assert install[-1] == "xauth"
+
+
+def test_a_failing_package_query_stops_before_package_changes(tmp_path):
+    result, calls = bootstrap(tmp_path, DPKG_BROKEN="1")
+    assert result.returncode == 1
+    assert "dpkg-query failed with exit 2" in result.stderr
     assert not any(call[0] in ("apt-get", "systemctl", "usermod") for call in calls)

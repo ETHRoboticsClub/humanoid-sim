@@ -5,8 +5,14 @@ xdpyinfo >/dev/null
 children=()
 cleanup() {
   trap - EXIT TERM INT
-  ((${#children[@]} == 0)) || kill "${children[@]}" 2>/dev/null || true
-  wait || true
+  local child
+  for child in "${children[@]}"; do
+    # The child that ended the service is already reaped; stop the others.
+    if [[ -d "/proc/$child" ]] && ! kill "$child"; then
+      echo "WARN: could not stop child $child (above); it may keep its display or port open." >&2
+    fi
+  done
+  wait
 }
 trap cleanup EXIT TERM INT
 fluxbox &

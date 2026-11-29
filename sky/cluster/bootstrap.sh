@@ -16,7 +16,14 @@ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 packages=(ca-certificates curl gnupg git git-lfs python3 xauth x11-utils xserver-xorg-core)
 missing=()
 for package in "${packages[@]}"; do
-  if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)" != installed ]]; then
+  code=0
+  status="$(dpkg-query -W -f='${db:Status-Status}' "$package")" || code=$?
+  # dpkg-query exits 1 for a package it does not know: not installed.
+  if ((code > 1)); then
+    echo "dpkg-query failed with exit $code for $package." >&2
+    exit 1
+  fi
+  if ((code == 1)) || [[ "$status" != installed ]]; then
     missing+=("$package")
   fi
 done
