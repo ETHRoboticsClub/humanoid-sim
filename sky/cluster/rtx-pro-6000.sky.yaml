@@ -1,0 +1,20 @@
+name: g1-teleop
+workdir: sky/cluster
+
+resources:
+  cloud: aws
+  region: eu-central-1
+  instance_type: g7e.4xlarge
+  accelerators: RTXPRO6000:1
+  use_spot: false
+  disk_size: 250
+  autostop:
+    idle_minutes: 360
+    wait_for: none
+
+setup: |
+  bash bootstrap.sh
+
+run: |
+  nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+  echo 'GPU instance prepared. Deploy the pinned source snapshot before starting teleoperation.'

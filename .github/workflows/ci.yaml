@@ -126,20 +126,63 @@ jobs:
           check third_party/humanoid-urdf ros2_ws/src/description/humanoid-urdf
           exit $fail
 
+  cluster:
+    # sky/cluster's cloud overlay, resolved by Controls' compose.py at CONTROLS_REF (default master) with the
+    # submodules it reads.
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.secrets == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.CI_READ_APP_ID }}
+          private-key: ${{ secrets.CI_READ_PRIVATE_KEY }}
+          owner: ETHRoboticsClub
+          repositories: ETHRC-Humanoid-Controls,humanoid-urdf
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ETHRoboticsClub/ETHRC-Humanoid-Controls
+          ref: ${{ vars.CONTROLS_REF || 'master' }}
+          path: .work/controls
+          submodules: false
+          lfs: false
+          token: ${{ steps.app.outputs.token }}
+      - name: Controls' description and simulator submodules
+        working-directory: .work/controls
+        run: |
+          git submodule update --init ros2_ws/src/description/humanoid-urdf third_party/humanoid-sim
+          git -C third_party/humanoid-sim submodule update --init third_party/humanoid-urdf
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.1"
+      - name: Install
+        run: uv sync --locked --python 3.12 --extra dev
+      - run: uv run --no-sync pytest -rs tests/test_cluster_compose.py
+        env:
+          CONTROLS_DIR: ${{ github.workspace }}/.work/controls
+
   ci-ok:
     # The one check to require: passes when the test jobs pass or were skipped by the path filter.
-    needs: [changes, cpu-contracts, controls-pins]
+    needs: [changes, cpu-contracts, controls-pins, cluster]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.cpu-contracts.result }} ${{ needs.controls-pins.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.cpu-contracts.result }} ${{ needs.controls-pins.result }} ${{ needs.cluster.result }}
           CODE: ${{ needs.changes.outputs.code }}
           HAS_SECRETS: ${{ needs.changes.outputs.secrets }}
         run: |
-          echo "changes, cpu-contracts, controls-pins: $RESULTS"
+          echo "changes, cpu-contracts, controls-pins, cluster: $RESULTS"
           case " $RESULTS " in *failure*|*cancelled*) exit 1;; esac
           set -- $RESULTS
           test "$1" = success
