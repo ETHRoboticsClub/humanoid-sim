@@ -67,13 +67,19 @@ def test_the_runtime_host_starts_at_the_rooms_spawn_point(tmp_path, room_file):
         root = host.robot.data.root_link_pose_w.torch[0]
         assert float(root[:2].abs().max()) < 0.02  # standing at the world origin, the spawn point
         assert _yaw(root[3:]) == pytest.approx(YAW, abs=0.02)
-        # The solver's static pieces are the room's, where the room places them.
+        # The solver has one static shape per piece, and the stage's pieces are the room's where the room places
+        # them (a piece's points are in the world frame, its prim untransformed).
+        import isaaclab.sim as sim_utils
+        from pxr import UsdGeom
+
         model = NewtonManager.get_model()
         ours = [i for i, label in enumerate(model.shape_label) if label.startswith(STATIC_HULLS_PRIM)]
         assert len(ours) == len(room.hulls)
-        centres = np.sort(model.shape_transform.numpy()[ours, :2].astype(np.float64), axis=0)
-        expected = np.sort(np.stack([p.mean(axis=0)[:2] for p in room.hulls.pieces()]), axis=0)
-        np.testing.assert_allclose(centres, expected, atol=0.05)  # a hull shape's origin is near its centroid
+        stage = sim_utils.get_current_stage()
+        meshes = [UsdGeom.Mesh(p) for p in stage.GetPrimAtPath(STATIC_HULLS_PRIM).GetChildren() if p.IsA(UsdGeom.Mesh)]
+        got = np.sort([np.asarray(m.GetPointsAttr().Get()).mean(axis=0) for m in meshes], axis=0)
+        expected = np.sort([p.mean(axis=0) for p in room.hulls.pieces()], axis=0)
+        np.testing.assert_allclose(got, expected, atol=1e-5)  # a cube's corners are all its hull's vertices
     finally:
         host.close()
 
