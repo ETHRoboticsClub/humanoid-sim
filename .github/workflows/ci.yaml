@@ -27,6 +27,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       secrets: ${{ steps.filter.outputs.secrets }}
+      cluster: ${{ steps.filter.outputs.cluster }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -39,8 +40,13 @@ jobs:
           HAS_SECRETS: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
         run: |
           echo "secrets=$HAS_SECRETS" >> "$GITHUB_OUTPUT"
-          if [ -z "$BASE_SHA" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -z "$BASE_SHA" ]; then printf 'code=true\ncluster=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           # On a pull request HEAD is the merge commit; its first parent is the base.
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^sky/cluster/|^tests/test_cluster_compose\.py$|^src/humanoid_sim/runtime/abi/|^\.github/workflows/ci\.yaml$'; then
+            echo "cluster=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cluster=false" >> "$GITHUB_OUTPUT"
+          fi
           if git diff --name-only HEAD^1 HEAD | grep -qvE '\.md$|^docs/images/'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
@@ -128,9 +134,9 @@ jobs:
 
   cluster:
     # sky/cluster's cloud overlay, resolved by Controls' compose.py at CONTROLS_REF (default master) with the
-    # submodules it reads.
+    # submodules it reads. Runs when sky/cluster, its compose test, the plant ABI or this workflow changed.
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.secrets == 'true'
+    if: needs.changes.outputs.cluster == 'true' && needs.changes.outputs.secrets == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -154,12 +160,17 @@ jobs:
           path: .work/controls
           submodules: false
           lfs: false
+          persist-credentials: false
           token: ${{ steps.app.outputs.token }}
+      # The .gitmodules URLs are SSH; -c rewrites them to the app token for git and its child processes.
       - name: Controls' description and simulator submodules
         working-directory: .work/controls
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          git submodule update --init ros2_ws/src/description/humanoid-urdf third_party/humanoid-sim
-          git -C third_party/humanoid-sim submodule update --init third_party/humanoid-urdf
+          auth=(-c "url.https://x-access-token:${TOKEN}@github.com/.insteadOf=git@github.com:")
+          git "${auth[@]}" submodule update --init ros2_ws/src/description/humanoid-urdf third_party/humanoid-sim
+          git "${auth[@]}" -C third_party/humanoid-sim submodule update --init third_party/humanoid-urdf
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.1"

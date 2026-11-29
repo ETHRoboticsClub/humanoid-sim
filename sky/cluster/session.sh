@@ -289,7 +289,8 @@ case "$ACTION" in
       unset ETHRC_POLICY_BUNDLE
     fi
     CONTROLS_DIR="$(prepare_deploy_root "$CONTROLS_DIR")"
-    exec bash "$(prepare_deploy_root "$SIM")/sky/cluster/local-webui-setup.sh" "$CLUSTER"
+    sim_root="$(prepare_deploy_root "$SIM")"
+    exec bash "$sim_root/sky/cluster/local-webui-setup.sh" "$CLUSTER"
     ;;
   connect)
     require_cluster_up
