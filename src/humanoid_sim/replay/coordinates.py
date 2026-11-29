@@ -15,6 +15,8 @@ import numpy as np
 
 SCHEMA = "humanoid-sim-capture-coordinates/v1"
 IDENTITY_KEYS = ("robot_id", "unit_uuid", "model_revision", "calibration_revision")
+# The identity keys a description states or implies; it names no robot and no unit.
+DESCRIPTION_KEYS = ("model_revision", "calibration_revision")
 
 
 @dataclass(frozen=True)
@@ -74,10 +76,6 @@ class CaptureCoordinates:
             desc.joints
         ):
             raise ValueError("capture coordinate target inventory mismatch")
-        reference = desc.table.get("standing_reference", {})
-        for key in ("robot_id", "unit_uuid"):
-            if reference.get(key) != self.source_identity[IDENTITY_KEYS.index(key)]:
-                raise ValueError(f"capture coordinate target {key} mismatch")
 
     def validate_source(self, manifest):
         identity = manifest.get("identity", {})
@@ -119,8 +117,8 @@ def validate_capture_coordinates(capture, desc):
             raise ValueError("capture conversion command digest mismatch")
         return {"output_frame": "explicit drive-preserving native conversion", "conversion": converted}
     if identity:
-        target = desc.table.get("standing_reference", {})
-        if any(identity.get(k) != target.get(k) or not identity.get(k) for k in IDENTITY_KEYS):
+        target = {"model_revision": desc.model_revision, "calibration_revision": desc.calibration_revision}
+        if any(identity.get(k) != target[k] or not identity.get(k) for k in DESCRIPTION_KEYS):
             raise ValueError(
                 "capture identity differs from description; an explicit capture coordinate artifact is required"
             )

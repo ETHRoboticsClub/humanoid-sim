@@ -14,6 +14,7 @@ linkages (ETHRC), and one motor per joint with gains on the joint and passive te
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import math
 import os
@@ -171,6 +172,22 @@ class Description:
 
     def identity(self) -> dict:
         return {"robot": self.robot, "description_digest": self.digest, "description_revision": self.revision}
+
+    @cached_property
+    def model_revision(self) -> str:
+        """The first 16 hex of the URDF's sha256: the model identity Controls computes and a capture records."""
+        return hashlib.sha256(self.urdf_path.read_bytes()).hexdigest()[:16]
+
+    @property
+    def calibration_revision(self) -> str | None:
+        """The joint-zero calibration the description's coordinates are in (``calibration_revision``); None
+        when it states none."""
+        value = self.table.get("calibration_revision")
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{self.actuators_path}: calibration_revision must be a nonempty string")
+        return value
 
     # -- inventory --------------------------------------------------------------------------------
 
