@@ -29,6 +29,8 @@ default GPU preset is RTX PRO 6000 (`rtx-pro-6000.sky.yaml`) so a prepared disk
 can be reused; `l40s.sky.yaml` is the cheaper alternative for a new launch:
 
 ```bash
+# from the humanoid-sim checkout
+export CONTROLS_DIR=/path/to/ETHRC-Humanoid-Controls
 bash sky/cluster/session.sh sky --robot v1_description
 # run the printed sky launch, wait until that cluster is UP, then:
 bash sky/cluster/session.sh up --robot v1_description \
@@ -67,44 +69,40 @@ second physics simulation.
 
 ## 1. Pin the source set
 
-Use a clean, reviewed Controls commit containing the V1-selectable cloud
-wrapper. `sky/cluster/compose.sh` must preserve an explicitly supplied
-`ETHRC_ROBOT_DESCRIPTION` and use a separate `v1-l40s` Compose project for
-`v1_description`. A wrapper that unconditionally sets the G1 description will
-start the wrong robot even if the caller exports the V1 value.
+Use clean, reviewed humanoid-sim and Controls commits. `sky/cluster/compose.sh`
+keeps an explicitly supplied `ETHRC_ROBOT_DESCRIPTION` and uses the `v1-l40s`
+Compose project for `v1_description`.
 
-Place `humanoid-webui` beside Controls. From the Controls repository root on
-the operator PC:
+Place `humanoid-webui` beside Controls. From the humanoid-sim checkout on the
+operator PC:
 
 ```bash
-export V1_CONTROLS_DIR="$PWD"
-export V1_WEBUI_DIR="$(dirname "$PWD")/humanoid-webui"
+export CONTROLS_DIR=/path/to/ETHRC-Humanoid-Controls
+export V1_WEBUI_DIR="$(dirname "$CONTROLS_DIR")/humanoid-webui"
 
 git status --short
-git submodule update --init --recursive
-git lfs pull
-git submodule foreach --recursive 'git lfs pull'
+git -C "$CONTROLS_DIR" status --short
+git -C "$CONTROLS_DIR" submodule update --init --recursive
+git -C "$CONTROLS_DIR" lfs pull
+git -C "$CONTROLS_DIR" submodule foreach --recursive 'git lfs pull'
 
 git rev-parse HEAD
-git submodule status --recursive
+git -C "$CONTROLS_DIR" rev-parse HEAD
+git -C "$CONTROLS_DIR" submodule status --recursive
 git -C "$V1_WEBUI_DIR" rev-parse HEAD
 ```
 
-Record these revisions with the run. The successful WebUI trial used revision
-`af5994f4047a6520dd2d44170b790e8336e17b7d`; this is evidence, not a promise
-that it is compatible with every later Controls revision. Build the WebUI from
-the same Controls checkout so its generated API bindings match the backend.
+Record these revisions with the run. Build the WebUI from the same Controls
+checkout so its generated API bindings match the backend.
 
-Confirm the cloud wrapper is V1-selectable before spending money on an instance:
+Confirm the V1 project before spending money on an instance:
 
 ```bash
-rg -n 'ETHRC_ROBOT_DESCRIPTION.*:-|project_default=v1-l40s|v1_description' \
-  sky/cluster/compose.sh
+bash sky/cluster/session.sh plan --robot v1_description
 bash -n sky/cluster/compose.sh
 ```
 
-Stop if the wrapper still hardcodes the G1 description. Merge the V1 wrapper
-change through the normal review path first; do not patch a running instance.
+Stop unless the plan names project `v1-l40s` and cluster `ethrc-v1`.
 
 ## 2. Provision the GPU instance
 
@@ -114,7 +112,7 @@ the committed Frankfurt RTX PRO 6000 preset:
 ```bash
 sky api login -e https://sky.ethrobotics.ch
 
-export V1_CLUSTER=johannes-v1-recording
+export V1_CLUSTER=ethrc-v1
 sky launch --yes --detach-run -c "$V1_CLUSTER" \
   sky/cluster/rtx-pro-6000.sky.yaml
 sky logs "$V1_CLUSTER" 1
@@ -128,16 +126,16 @@ The explicit autostop command limits the session to six hours even while jobs
 or SSH sessions are active. Run it once after provisioning; running it again
 resets the timer. Only SSH needs public ingress.
 
-The verified instance type was AWS `g7e.4xlarge` in `eu-central-1`, with one
-RTX PRO 6000 Blackwell GPU. If the preset changes, record the resolved cloud,
-region, instance type, GPU and driver as a new deployment identity.
+The preset selects AWS `g7e.4xlarge` in `eu-central-1`, with one RTX PRO 6000
+Blackwell GPU. If the preset changes, record the resolved cloud, region,
+instance type, GPU and driver as a new deployment identity.
 
 ## 3. Transfer a reproducible source snapshot
 
-The snapshot tool requires clean committed Controls, WebUI and submodule
-checkouts. It does not copy ignored files, credentials or local hotfixes.
+The snapshot tool requires clean committed Controls, humanoid-sim, WebUI and
+submodule checkouts. It does not copy ignored files, credentials or local hotfixes.
 
-On the operator PC, from Controls:
+On the operator PC, from the humanoid-sim checkout:
 
 ```bash
 mkdir -p .work/v1-cloud
@@ -160,6 +158,7 @@ sha256sum -c source.tar.gz.sha256
 mkdir source
 tar -xzf source.tar.gz -C source
 cat source/snapshot.json
+git -C source/humanoid-sim rev-parse HEAD
 cd source/controls
 git submodule status --recursive
 bash containers/images/check-submodule-pins.sh
@@ -174,7 +173,8 @@ the previous deployment first.
 On the instance:
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export PATH="$HOME/.local/bin:$PATH"
 
 nvidia-smi
@@ -215,11 +215,12 @@ The token value itself must never be exported as a command-line argument.
 
 ## 6. Start the V1 stack
 
-Run all Compose commands from the deployed Controls root with the same
+Run all Compose commands from the deployed humanoid-sim checkout with the same
 environment:
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export PATH="$HOME/.local/bin:$PATH"
 export ETHRC_ROBOT_DESCRIPTION=v1_description
 export SIM_ENVIRONMENT=empty
@@ -256,7 +257,7 @@ fresh Robot API telemetry and a rendered V1 model.
 
 ## 7. Start the SSH tunnels and local WebUI
 
-On the operator PC, from Controls, keep this terminal open:
+On the operator PC, from the humanoid-sim checkout, keep this terminal open:
 
 ```bash
 export SKY_CLUSTER="$V1_CLUSTER"
@@ -269,7 +270,7 @@ The viewer tunnel forwards the API on `8082`, noVNC on `6080`, and Rerun on
 ```bash
 cd "$V1_WEBUI_DIR"
 bun install --frozen-lockfile
-CONTROLS_DIR="$V1_CONTROLS_DIR" bun run build
+CONTROLS_DIR="$CONTROLS_DIR" bun run build
 bun run preview --host 127.0.0.1 --port 5173 --strictPort
 ```
 
@@ -408,10 +409,6 @@ built-in Studio motion:
 7. Wait for **Dataset published successfully to Hugging Face** and open the
    returned Hub URL.
 
-The verified trial published a full authored trajectory and separately showed
-a 1.4 s, 1.09 MiB live capture at 50 Hz with 107 captured ROS topics. Treat the
-short live capture as a recorder smoke test, not a policy rollout.
-
 Use one private Hub repository per dataset. On **Datasets**, verify the capture
 duration, schema (`argos-lerobot/v1`), model revision and topic counts before
 publishing. Never commit or paste the token into a repository or issue.
@@ -424,7 +421,8 @@ open recording, release the lease, and then stop the stack.
 On the instance:
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export ETHRC_ROBOT_DESCRIPTION=v1_description
 export SIM_ENVIRONMENT=empty
 export HF_TOKEN_DIR="$HOME/.config/ethrc/huggingface"
@@ -460,7 +458,8 @@ autostop deadline, then repeat sections 5–8.
 Useful passive instance diagnostics:
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export ETHRC_ROBOT_DESCRIPTION=v1_description
 bash sky/cluster/compose.sh ps -a
 bash sky/cluster/compose.sh logs --tail 150 \

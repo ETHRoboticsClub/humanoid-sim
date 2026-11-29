@@ -49,33 +49,34 @@ uplink; a second Wi-Fi adapter keeps the cloud connection up while the hotspot r
 
 Use a reviewed Controls revision containing the dataset-recording backend, with
 humanoid-webui beside it. For a fresh local
-checkout after that integration is merged, clone Controls and its pinned
-submodules:
+checkout, clone Controls with its pinned submodules beside humanoid-sim:
 
 ```bash
 git clone --recurse-submodules \
   git@github.com:ETHRoboticsClub/ETHRC-Humanoid-Controls.git
-cd ETHRC-Humanoid-Controls
+git clone --recurse-submodules git@github.com:ETHRoboticsClub/humanoid-sim.git
+cd humanoid-sim
 ```
 
 If the deployment checkout already exists, use it instead of cloning over it.
 Keep existing unrelated work intact. Before deploying a revision under review,
 check out its integration branch explicitly and record its commit.
 
-**Operator PC, Controls repository root:**
+**Operator PC, humanoid-sim checkout:**
 
 ```bash
-export G1_CONTROLS_DIR="$PWD"
+export CONTROLS_DIR="$(dirname "$PWD")/ETHRC-Humanoid-Controls"
 export G1_WEBUI_DIR="$(dirname "$PWD")/humanoid-webui"
 git status --short
-git submodule update --init --recursive
-git lfs pull
-git submodule foreach --recursive 'git lfs pull'
-git submodule status --recursive
+git -C "$CONTROLS_DIR" status --short
+git -C "$CONTROLS_DIR" submodule update --init --recursive
+git -C "$CONTROLS_DIR" lfs pull
+git -C "$CONTROLS_DIR" submodule foreach --recursive 'git lfs pull'
+git -C "$CONTROLS_DIR" submodule status --recursive
 ```
 
-`humanoid-sim` is already a pinned submodule; do not replace it with a separate
-checkout of its latest branch. Preserve unrelated work in existing checkouts.
+The simulator images are built from Controls' pinned `third_party/humanoid-sim`;
+this humanoid-sim checkout supplies only `sky/cluster`. Preserve unrelated work in existing checkouts.
 If humanoid-webui is missing, clone and select the compatible revision:
 
 ```bash
@@ -94,7 +95,7 @@ For an existing running session, check `sky status --refresh` and reuse it.
 For a new deployment, the committed
 [SkyPilot task](../../sky/cluster/l40s.sky.yaml) selects an L40S instance.
 
-**Operator PC, Controls repository root:**
+**Operator PC, humanoid-sim checkout:**
 
 ```bash
 sky api login -e https://sky.ethrobotics.ch
@@ -119,7 +120,7 @@ snapshot tool provides one transfer containing the compatible repositories,
 submodules, Git metadata and verified LFS assets, without copying private keys
 or ignored local files. Use this path for a fresh instance:
 
-**Operator PC, Controls repository root:**
+**Operator PC, humanoid-sim checkout:**
 
 ```bash
 python3 sky/cluster/snapshot.py --controls "$CONTROLS_DIR" \
@@ -161,10 +162,11 @@ unintended private GitHub fetch on the instance.
 
 ## 4. Build the images and configure the display
 
-**Instance, `~/ethrc-deployment/source/controls`:**
+**Instance, `~/ethrc-deployment/source/humanoid-sim`:**
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export PATH="$HOME/.local/bin:$PATH"
 nvidia-smi
 uv --version
@@ -189,10 +191,11 @@ time; inspect build/startup output rather than repeatedly restarting.
 
 ## 5. Start G1 physics, Controls, SONIC services and noVNC
 
-**Instance, `~/ethrc-deployment/source/controls`:**
+**Instance, `~/ethrc-deployment/source/humanoid-sim`:**
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export TELEOP_HOST=10.42.0.1
 export SIM_ENVIRONMENT=empty
 
@@ -240,8 +243,9 @@ Save deployment identity outside Git, for example:
 
 ```bash
 mkdir -p ~/ethrc-deployment/evidence
-git rev-parse HEAD > ~/ethrc-deployment/evidence/controls-revision.txt
-git submodule status --recursive > ~/ethrc-deployment/evidence/submodules.txt
+git -C "$CONTROLS_DIR" rev-parse HEAD > ~/ethrc-deployment/evidence/controls-revision.txt
+git rev-parse HEAD > ~/ethrc-deployment/evidence/humanoid-sim-revision.txt
+git -C "$CONTROLS_DIR" submodule status --recursive > ~/ethrc-deployment/evidence/submodules.txt
 docker inspect --format '{{.Config.Image}} {{.Image}}' \
   g1-l40s-core-body-1 g1-l40s-teleop-1 \
   g1-l40s-humanoid-sim-1 g1-l40s-humanoid-sim-sensors-1 \
@@ -254,7 +258,7 @@ docker cp g1-l40s-teleop-1:/opt/ethrc/build.json \
 
 ## 6. Connect the local WebUI and live viewer
 
-**Operator PC, Controls repository root:**
+**Operator PC, humanoid-sim checkout:**
 
 ```bash
 systemd-run --user --unit=ethrc-l40s-view-tunnel --collect \
@@ -275,7 +279,7 @@ robot control leases.
 ```bash
 cd "$G1_WEBUI_DIR"
 bun install --frozen-lockfile
-CONTROLS_DIR="$G1_CONTROLS_DIR" bun run build
+CONTROLS_DIR="$CONTROLS_DIR" bun run build
 bun run preview --host 127.0.0.1 --port 5173 --strictPort
 ```
 
@@ -316,13 +320,13 @@ noVNC view are separate; a model-fetch error does not by itself mean Isaac faile
 6. Wait for actual tracked inputs in the WebUI. “XRoboToolkit running” alone
    means the backend started, not that tracking is arriving.
 
-**Operator PC, Controls repository root, headset tunnel terminal:**
+**Operator PC, humanoid-sim checkout, headset tunnel terminal:**
 
 ```bash
 nmcli -f NAME,TYPE,DEVICE connection show --active
 nmcli -g 802-11-wireless.ssid,802-11-wireless.band,ipv4.method connection show USB-Hotspot
 ip -br -4 addr
-bash sky/cluster/tunnel.sh pico 10.42.0.1
+SKY_CLUSTER=g1-l40s-teleop bash sky/cluster/tunnel.sh pico 10.42.0.1
 ```
 
 The data path is local TCP `10.42.0.1:63901` → dedicated compressed SSH →
@@ -360,10 +364,11 @@ do not repeatedly Reset just because the old lease disappeared.
 To change the environment, restart the session with the new configuration.
 There is no WebUI scene selector yet.
 
-**Instance, `~/ethrc-deployment/source/controls`:**
+**Instance, `~/ethrc-deployment/source/humanoid-sim`:**
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export TELEOP_HOST=10.42.0.1
 export SIM_ENVIRONMENT=hangar  # use empty to return to flat ground
 bash sky/cluster/compose.sh stop
@@ -389,7 +394,8 @@ restart; the viewer is not the physics-control interface.
 Useful passive diagnostics on the instance:
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 bash sky/cluster/compose.sh ps -a
 bash sky/cluster/compose.sh logs --tail 100 robot-api loop-host teleop sonic-teleop
 bash sky/cluster/compose.sh logs --tail 100 humanoid-sim humanoid-sim-sensors novnc
@@ -408,7 +414,8 @@ XRoboToolkit and release your lease. Save any required recordings and logs.
 **Instance:**
 
 ```bash
-cd ~/ethrc-deployment/source/controls
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 bash sky/cluster/compose.sh down
 ```
 

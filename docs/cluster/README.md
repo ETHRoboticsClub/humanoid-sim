@@ -77,21 +77,21 @@ with changed/unrecorded images must be stopped from its original checkout
 before rebuilding. A matching running stack is inspected without restarting
 services. If a failed start left a partial stack, inspect the reported container
 status, stop that stack with `compose.sh down`, fix its cause and rerun setup.
-The local command prints its remote checkout path under
-`~/ethrc-deployment/releases/<controls-commit>/controls`.
+The local command prints its remote checkout paths under
+`~/ethrc-deployment/releases/<controls-sha>-<sim-sha>/{controls,humanoid-sim}`.
 
 ## Supported hosts and provisioning
 
 **The setup is independent of the European region.** Choose any region with
 capacity for a compatible single-GPU Ubuntu amd64 instance. Frankfurt is an
 example, not a requirement. Provision through SkyPilot, the AWS console or
-another tool, then use the same Controls setup command over SSH.
+another tool, then use the same setup command over SSH.
 
 | Resource | Recommended starting point | Basis |
 |---|---|---|
 | GPU | Exactly one L40S or RTX PRO 6000 Blackwell | The shared Docker image supports Ada/Blackwell; the display script currently requires one GPU |
-| CPU / RAM | 8 vCPUs and 64 GiB RAM; 16 vCPUs and 128 GiB for more build/rendering headroom | The recorded L40S deployment used 8/64; the RTX PRO 6000 preset uses 16/128 |
-| Disk | 300 GB SSD-backed persistent storage, with room for sources, image layers, build caches and recordings | The recorded L40S deployment's allocation; storage demand grows with recordings and retained releases |
+| CPU / RAM | 8 vCPUs and 64 GiB RAM; 16 vCPUs and 128 GiB for more build/rendering headroom | The L40S preset (`g6e.2xlarge`) has 8/64; the RTX PRO 6000 preset (`g7e.4xlarge`) has 16/128 |
+| Disk | 300 GB SSD-backed persistent storage, with room for sources, image layers, build caches and recordings | Storage demand grows with image layers, recordings and retained releases |
 | OS / driver | Ubuntu amd64 with a working, compatible NVIDIA driver | Prefer a GPU-ready image; `nvidia-smi` must work before Controls setup |
 | Access | SSH and passwordless `sudo`; outbound access for images, dependencies and model downloads | API, viewers and tracking use SSH forwards; no public application ports are needed |
 
@@ -109,9 +109,7 @@ Find current European offerings (the flag is `--all-regions`):
 sky gpus list 'RTX|L40S' --infra aws --all-regions | grep 'eu-'
 ```
 
-The catalog checked on 2026-11-07 listed L40S in `eu-central-1` and
-`eu-north-1`, and RTX PRO 6000 in those regions plus `eu-west-2`. Re-query when
-choosing an instance: catalog availability does not guarantee account quota or
+Re-query when choosing an instance: catalog availability does not guarantee account quota or
 free capacity. The broad query also returns RTX PRO 4500 and multi-GPU sizes;
 those are not validated by the existing L40S/RTX PRO 6000 setup evidence, and
 multi-GPU hosts are currently rejected by the display setup.
@@ -251,10 +249,7 @@ bash sky/cluster/compose.sh ps
 ```
 
 Compose uses existing images and pulls missing references; it does not implicitly
-rebuild them. Run `build.sh` again after changing source. The old cloud tag
-`ethrc-controls:l40s-gpu` is replaced by `ethrc-controls:simulation-gpu`; rebuilding
-creates the new tag. An existing deployment can explicitly export
-`ETHRC_IMAGE=ethrc-controls:l40s-gpu` to select its already validated image.
+rebuild them. Run `build.sh` again after changing source.
 Changing image references takes effect on the next `up`, which may recreate
 services and end the current control session.
 
@@ -262,7 +257,7 @@ If a release supplies published images, export all five variables above with
 its actual image references, preferably immutable `repository@sha256:digest`
 references. The wrapper preserves them. Use images built from the compatible
 Controls and pinned humanoid-sim revisions; the physics source is still mounted
-from this checkout. With those exports set, fetch and validate before starting:
+from the Controls checkout. With those exports set, fetch and validate before starting:
 
 ```sh
 bash sky/cluster/setup.sh pull
@@ -275,9 +270,8 @@ Docker's normal credential mechanism before pulling. Neither workflow publishes
 images or copies TensorRT engines from another GPU.
 
 The cloud wrapper uses `sky/cluster/compose.sim.cloud.yaml` and the generated
-`containers/ingress/cloud.json`. Update direct references to the former
-`compose.sim.l40s.yaml` and `ingress/l40s.json` paths when upgrading. Existing
-tunnel launchers must supply `SKY_CLUSTER`; there is no implicit L40S target.
+`containers/ingress/cloud.json` from `CONTROLS_DIR`. Tunnel launchers must
+supply `SKY_CLUSTER`; there is no implicit target.
 
 The host Xorg uses the NVIDIA driver on display `:99`, an authenticated Unix
 socket and no TCP listener. noVNC captures that display; the renderer runs with
@@ -296,9 +290,11 @@ origin through `GantryRig.placed`. Set `SIM_ENVIRONMENT=hangar`
 explicitly to restore the mapped scene.
 
 To change scenes, stop the current session and recreate services whose
-configuration changes. On the instance, from `~/ethrc-deployment/source/controls`:
+configuration changes. On the instance:
 
 ```sh
+cd ~/ethrc-deployment/source/humanoid-sim
+export CONTROLS_DIR="$HOME/ethrc-deployment/source/controls"
 export SIM_ENVIRONMENT=hangar  # empty returns to the flat ground plane
 export TELEOP_HOST=10.42.0.1   # current operator PC hotspot address
 bash sky/cluster/compose.sh stop
@@ -332,7 +328,7 @@ viewer tunnel:
 ```sh
 # In humanoid-webui:
 bun run preview --host 127.0.0.1 --port 5173 --strictPort
-# In Controls, another terminal:
+# In humanoid-sim, another terminal:
 systemd-run --user --unit=ethrc-cloud-view-tunnel --collect \
   --property=Restart=always --property=RestartSec=3s \
   --setenv="SKY_CLUSTER=${SKY_CLUSTER:?Select the instance SSH target}" \

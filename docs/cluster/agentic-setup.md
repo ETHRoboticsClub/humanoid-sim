@@ -26,22 +26,26 @@ Docker/Compose/Buildx and NVIDIA Container Toolkit; they do not install a driver
 or reboot. Initial NVIDIA runtime registration may restart Docker, so use the
 intended simulation host rather than a host running unrelated workloads.
 
-**Operator PC, Controls repository root:** inspect the working tree before
-changing sources. Do not include unrelated edits or change submodule pins.
+**Operator PC, humanoid-sim checkout, with `CONTROLS_DIR` set to the Controls
+checkout:** inspect both working trees before changing sources. Do not include
+unrelated edits or change submodule pins.
 
 ```bash
+export CONTROLS_DIR=/path/to/ETHRC-Humanoid-Controls
 git status --short
 git rev-parse HEAD
-git submodule status --recursive
+git -C "$CONTROLS_DIR" status --short
+git -C "$CONTROLS_DIR" rev-parse HEAD
+git -C "$CONTROLS_DIR" submodule status --recursive
 ```
 
 The local command needs Git, Git LFS, Python 3.10+ and OpenSSH. Use a clean
 checkout at the intended revision. If source initialization is needed:
 
 ```bash
-git submodule update --init --recursive
-git lfs pull
-git submodule foreach --recursive 'git lfs pull'
+git -C "$CONTROLS_DIR" submodule update --init --recursive
+git -C "$CONTROLS_DIR" lfs pull
+git -C "$CONTROLS_DIR" submodule foreach --recursive 'git lfs pull'
 ```
 
 Keep the local WebUI compatible with this Controls schema. The setup command
@@ -59,11 +63,11 @@ ssh INSTANCE true
 bash sky/cluster/local-webui-setup.sh INSTANCE
 ```
 
-The local command packages committed Controls, pinned submodules and verified
+The local command packages committed Controls and humanoid-sim, pinned submodules and verified
 LFS files without ignored files or private keys. It verifies the transferred
 archive, publishes a complete release under
-`~/ethrc-deployment/releases/<controls-commit>/controls`, and invokes
-`instance-setup.sh` there. Existing releases are reused, never overwritten.
+`~/ethrc-deployment/releases/<controls-sha>-<sim-sha>/{controls,humanoid-sim}`, and invokes
+`humanoid-sim/sky/cluster/instance-setup.sh` there with `CONTROLS_DIR` set to its `controls`. Existing releases are reused, never overwritten.
 Failed transfers may leave an `incoming.*` staging directory; inspect it before
 removing only that failed transfer's files.
 
@@ -80,11 +84,11 @@ start left a partial stack, inspect the reported status, stop it with
 `compose.sh down`, fix the cause and rerun setup. Stop and diagnose a failed
 command rather than skipping it.
 
-For a checkout already installed independently on the **instance**, the same
-setup can be run directly:
+For checkouts already installed independently on the **instance**, the same
+setup can be run directly from the humanoid-sim checkout:
 
 ```bash
-bash sky/cluster/instance-setup.sh
+CONTROLS_DIR=/path/to/controls bash sky/cluster/instance-setup.sh
 ```
 
 Then run the local command with `--connect-only`. Use the
