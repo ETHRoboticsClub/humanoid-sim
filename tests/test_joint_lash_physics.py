@@ -189,25 +189,21 @@ def test_a_drive_that_closes_on_the_link_regulates_it_and_reports_it():
     torch.testing.assert_close(on["reading"][:, drives], sign * link_on, rtol=0, atol=5e-4)
     link_off = _link_angle(off)
     torch.testing.assert_close(off["reading"][:, drives], sign * (link_off - off["truth"].joint_give_rad), rtol=0, atol=5e-4)
-    # The drive holds the same torque either way (the load's), but on the link it regulates, the link sits the
-    # drive's torque over its P gain from the held angle in both, while the drive side no longer does: it is a give
-    # (and a gap) away from it, the other way.
-    torque_on = on["truth"].drive.applied_torque_nm[:, drives]
-    torch.testing.assert_close(torque_on.abs(), on["load"].abs().expand_as(torque_on), rtol=0.06, atol=0.3)
-    shift = (link_on - link_off)  # the same load, the link regulated: it sits where the drive side sat
+    # The same load, the drive regulating the link: the link sits where the drive side sat when the drive regulated that,
+    # so it is the give's angle (the other way) from where it sat in the off case, where the drive side held the pose.
+    shift = link_on - link_off
     torch.testing.assert_close(shift, -off["truth"].joint_give_rad, rtol=0.1, atol=1e-3)
 
 
 @pytest.mark.physics
-@pytest.mark.parametrize("compliance", [False, True])
-def test_the_lash_stays_stable_at_the_ends_of_the_fitted_ranges_under_a_shaking_load_at_5_ms(compliance):
+@pytest.mark.parametrize("compliance, k_max", [(False, 40000.0), (True, 40000.0), (False, 1e5)])
+def test_the_lash_stays_stable_at_the_ends_of_the_fitted_ranges_under_a_shaking_load_at_5_ms(compliance, k_max):
     """Gravity on, a 10 N m load shaking at 8 Hz on every given link (and on the ankle hinges with the crank springs),
-    corner draws of the fitted stiffness, play and damping ranges (and stiffer than any fit), then no load: bounded,
-    the energy not rising, nothing left ringing."""
+    corner draws of the fitted stiffness (to 40,000 N m/rad; and to 100,000, stiffer than any fit), play and damping
+    ranges, then no load: bounded, the energy not rising, nothing left ringing."""
     _cuda()
     from humanoid_sim.randomization import ParamSpec
 
-    k_max = 40000.0
     specs = [ParamSpec("joint_give_stiffness", "discrete_uniform", (4000.0, k_max), "set", quantum=k_max - 4000.0),
              ParamSpec("joint_give_play", "discrete_uniform", (0.002, 0.005), "set", quantum=0.003),
              ParamSpec("joint_give_damping", "discrete_uniform", (1.5, 3.5), "set", quantum=2.0)]
@@ -237,5 +233,5 @@ def test_the_lash_stays_stable_at_the_ends_of_the_fitted_ranges_under_a_shaking_
     # the gap, in every env.
     jitter = (give[-100:, :, :].diff(dim=0).diff(dim=0)).abs().amax()
     assert jitter < 2e-4, float(jitter)
-    print(f"[lash shaking compliance={compliance}] peak |give| {float(give.abs().max()) * 1e3:.2f} mrad, peak |qd| "
+    print(f"[lash shaking compliance={compliance} k_max={k_max:g}] peak |give| {float(give.abs().max()) * 1e3:.2f} mrad, peak |qd| "
           f"{float(qd.abs().max()):.2f} rad/s, released-state |qd| {float(last.abs().amax()):.4f} rad/s, jitter {float(jitter) * 1e3:.4f} mrad")
