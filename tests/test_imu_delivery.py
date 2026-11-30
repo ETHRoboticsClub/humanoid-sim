@@ -164,21 +164,28 @@ def test_the_model_bias_survives_a_reset_that_keeps_it_and_changes_at_power_on()
     assert not (imu.turn_on == turn_on).any(dim=1).any()
 
 
-def test_the_v1_profile_carries_the_measured_mount_tilt():
-    x, y, z = mount_misalignment_rad(load_profile("ethrc_v1"))
-    assert (x, y, z) == (0.0, math.radians(1.0), math.radians(-0.5))  # about 1 degree in pitch, 0.5 in roll (#35)
+MOUNT = {"devices": {"imu_mount": {"misalignment_deg": [0.0, 1.0, -0.5]}}}  # a profile with a mount tilt
+
+
+def test_a_profiles_mount_tilt_is_read_in_radians():
+    x, y, z = mount_misalignment_rad(MOUNT)
+    assert (x, y, z) == (0.0, math.radians(1.0), math.radians(-0.5))
     assert mount_misalignment_rad({"devices": {}}) == (0.0, 0.0, 0.0)
-    assert mount_misalignment_rad(load_profile("g1_29dof_rev_1_0")) == (0.0, 0.0, 0.0)
+    for robot in ("ethrc_v1", "g1_29dof_rev_1_0"):  # neither profile applies a tilt (docs/sensors.md)
+        assert mount_misalignment_rad(load_profile(robot)) == (0.0, 0.0, 0.0)
+    with pytest.raises(ValueError, match="three finite numbers"):
+        mount_misalignment_rad({"devices": {"imu_mount": {"misalignment_deg": [0.0, 1.0]}}})
 
 
 def test_the_mount_tilt_turns_a_level_chip_reading_into_the_robots_at_rest():
     # The V1 on the gantry's bars (docs/sensors.md): the chip, -x up when level, read (-9.7821, -0.0177, 0.3312) m/s2
     # with the torso, by a phone on its shoulders, 0.94 deg forward and 0.57 deg low on the right. imu_joint's
-    # axes: chip -x is base up, chip -y is base left, chip -z is base forward.
+    # axes: chip -x is base up, chip -y is base left, chip -z is base forward. A tilt of 1.0 deg about chip y and
+    # -0.5 deg about chip z accounts for it.
     g = 9.7875
     pitch, roll = math.radians(0.94), math.radians(0.57)
     up_chip = torch.tensor([-math.cos(pitch) * math.cos(roll), -math.sin(roll), math.sin(pitch)], dtype=torch.float64)
-    m = torch.tensor(mount_misalignment_rad(load_profile("ethrc_v1")), dtype=torch.float64)
+    m = torch.tensor(mount_misalignment_rad(MOUNT), dtype=torch.float64)
     read = (rotvec_matrix(m) @ up_chip) * g
     assert read.tolist() == pytest.approx([-9.7821, -0.0177, 0.3312], abs=0.03)
 
