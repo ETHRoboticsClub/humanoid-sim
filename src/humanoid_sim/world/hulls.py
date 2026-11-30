@@ -49,22 +49,28 @@ class StaticHulls:
 
     @classmethod
     def load(cls, path: str | Path, spawn_m: Sequence[float] = (0.0, 0.0)) -> StaticHulls:
-        """The pieces of the file at ``path``, with the scene point ``spawn_m`` (x, y) at the world origin."""
+        """The pieces of the file at ``path`` (an ``.npz``, or a room's USD file, ``world/room.py``), with the scene
+        point ``spawn_m`` (x, y) at the world origin."""
+        from humanoid_sim.world import room
+
         path = Path(path)
         raw = path.read_bytes()
         if len(raw) < 1024 and raw.startswith(b"version https://git-lfs"):
             raise ValueError(f"{path} is a git-lfs pointer; run 'git lfs pull' where it comes from")
         if len(spawn_m) != 2:
             raise ValueError(f"spawn_m {tuple(spawn_m)}: the scene point (x, y) placed at the world origin")
-        with np.load(path) as data:
-            missing = {"points", "counts"} - set(data.files)
-            if missing:
-                raise ValueError(f"{path}: convex pieces need {sorted(missing)}")
-            points = np.asarray(data["points"], dtype=np.float64)
-            counts = np.asarray(data["counts"])
-            n = len(counts)
-            rgb = (np.asarray(data["rgb"], dtype=np.float64) if "rgb" in data.files
-                   else np.tile(DEFAULT_RGB, (n, 1)))
+        if room.is_room_file(path):
+            data = room.read_hulls(path)
+        else:
+            with np.load(path) as npz:
+                data = {k: npz[k] for k in npz.files}
+        missing = {"points", "counts"} - set(data)
+        if missing:
+            raise ValueError(f"{path}: convex pieces need {sorted(missing)}")
+        points = np.asarray(data["points"], dtype=np.float64)
+        counts = np.asarray(data["counts"])
+        n = len(counts)
+        rgb = np.asarray(data["rgb"], dtype=np.float64) if "rgb" in data else np.tile(DEFAULT_RGB, (n, 1))
         if counts.ndim != 1 or n == 0 or not np.issubdtype(counts.dtype, np.integer):
             raise ValueError(f"{path}: counts must be a non-empty [N] integer array")
         if points.ndim != 2 or points.shape[1] != 3 or counts.sum() != len(points) or rgb.shape != (n, 3):
@@ -162,7 +168,7 @@ def spawn_static_hulls(prim_path: str, cfg, translation=None, orientation=None, 
     the ``convexHull`` approximation, its display colour the piece's."""
     import isaaclab.sim as sim_utils
     from isaaclab.sim.spawners.materials import RigidBodyMaterialBaseCfg
-    from pxr import Gf, UsdGeom, UsdPhysics, Vt
+    from pxr import UsdGeom
 
     if not (translation is None or np.allclose(translation, 0.0)) or not (
             orientation is None or np.allclose(orientation, (0.0, 0.0, 0.0, 1.0))):
@@ -173,20 +179,33 @@ def spawn_static_hulls(prim_path: str, cfg, translation=None, orientation=None, 
     material = f"{prim_path}/PhysicsMaterial"
     sim_utils.spawn_rigid_body_material(material, RigidBodyMaterialBaseCfg(
         static_friction=cfg.friction, dynamic_friction=cfg.friction, restitution=0.0))
+    for mesh in author_hulls(stage, prim_path, hulls):
+        sim_utils.bind_physics_material(mesh.GetPath(), material, stage=stage)
+    return root
+
+
+def author_hulls(stage, root: str, hulls: StaticHulls) -> list:
+    """Author ``hulls`` on ``stage`` under the Xform ``root``, one ``Mesh`` prim each (:func:`hull_prim_path`): the
+    piece's convex hull (its vertices only), with the collision API and the ``convexHull`` approximation, its display
+    colour the piece's. Returns the meshes."""
+    from pxr import Gf, UsdGeom, UsdPhysics, Vt
+
+    UsdGeom.Xform.Define(stage, root)
+    meshes = []
     for i, piece in enumerate(hulls.pieces()):
         tris = hull_triangles(piece)
         used = np.unique(tris)
         remap = np.full(len(piece), -1)
         remap[used] = np.arange(len(used))
-        mesh = UsdGeom.Mesh.Define(stage, hull_prim_path(i, prim_path))
+        mesh = UsdGeom.Mesh.Define(stage, hull_prim_path(i, root))
         mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(piece[used].astype(np.float32)))
         mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(tris), 3, dtype=np.int32)))
         mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(remap[tris].astype(np.int32).ravel()))
         mesh.CreateDisplayColorAttr([Gf.Vec3f(*map(float, hulls.rgb[i]))])
         UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
         UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("convexHull")
-        sim_utils.bind_physics_material(mesh.GetPath(), material, stage=stage)
-    return root
+        meshes.append(mesh)
+    return meshes
 
 
 def add_room(scene_cfg, boxes: StaticBoxes | None, hulls: StaticHulls | None, *, friction: float) -> None:
