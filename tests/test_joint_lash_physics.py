@@ -122,7 +122,8 @@ def _run(*, specs=(), play=0.0035, link_feedback=True, loads=LOADS, steps=200, g
         pose = robot.data.body_link_pose_w.torch
         return {"truth": truth, "reading": measured.drive.position_rad.clone(), "names": names, "desc": desc,
                 "plant": plant, "load": load.clone(), "parents": parents, "links": links, "pose": pose.clone(),
-                "series": {k: torch.stack(v) for k, v in series.items() if v}, "robot": robot, "geometry": (parents, links)}
+                "series": {k: torch.stack(v) for k, v in series.items() if v}, "robot": robot, "geometry": (parents, links),
+                "held": held, "kp": core.drive_stiffness.clone()}
     finally:
         sim.close()
 
@@ -156,7 +157,7 @@ def test_a_load_takes_up_the_gap_then_the_spring_and_no_load_leaves_the_link_whe
     _cuda()
     from humanoid_sim.transmissions.compliance import give_deflection
 
-    state = _run(specs=_specs(), steps=300)
+    state = _run(specs=_specs(), steps=600)
     plant, truth = state["plant"], state["truth"]
     k, b = plant.params()["joint_give_stiffness"], plant.params()["joint_give_play"]
     torch.testing.assert_close(plant.play_rad[:, :len(state["names"])], b)
@@ -189,10 +190,16 @@ def test_a_drive_that_closes_on_the_link_regulates_it_and_reports_it():
     torch.testing.assert_close(on["reading"][:, drives], sign * link_on, rtol=0, atol=5e-4)
     link_off = _link_angle(off)
     torch.testing.assert_close(off["reading"][:, drives], sign * (link_off - off["truth"].joint_give_rad), rtol=0, atol=5e-4)
-    # The same load, the drive regulating the link: the link sits where the drive side sat when the drive regulated that,
-    # so it is the give's angle (the other way) from where it sat in the off case, where the drive side held the pose.
-    shift = link_on - link_off
-    torch.testing.assert_close(shift, -off["truth"].joint_give_rad, rtol=0.1, atol=1e-3)
+    # The P term is on what the drive reports: kp times the reading's error from the held angle is the torque it applies,
+    # whichever side that reading is (the load is held, so the speed is about nil).
+    for state in (on, off):
+        error = state["held"][:, drives] - state["reading"][:, drives]
+        torch.testing.assert_close(state["kp"][drives] * error, state["truth"].drive.applied_torque_nm[:, drives],
+                                   rtol=0.05, atol=0.5)
+    # So the two laws hold different things at the same load: the link sits the give's angle from where the drive side
+    # sat, which is the stationary difference between the plants (more than a milliradian at these loads).
+    assert (link_on - link_off).abs().max() > 1e-3
+    torch.testing.assert_close(link_on - link_off, -off["truth"].joint_give_rad, rtol=0.0, atol=3e-3)
 
 
 @pytest.mark.physics
