@@ -417,6 +417,8 @@ The full table is `PARAMS` in `src/humanoid_sim/randomization/spec.py`. E is the
 | `crank_stop_damping` | physics | `[E, 1]` | ratio | 1 | Damping of the same stops over the nominal (`damping_nm_s_per_rad` on Kamino) |
 | `joint_give_stiffness` | physics | `[E, G]` | N m/rad | the profile's, else the description's | Stiffness of the spring between a drive joint's encoder side and its link, per joint of an asset built with `--joint-give` (selector `give_joints`); positive ([drives.md](drives.md#joint-give)) |
 | `joint_give_damping` | physics | `[E, G]` | N m s/rad | the profile's, else the description's | Damping of that spring, per joint; positive |
+| `joint_give_play` | device | `[E, G]` | rad | the profile's `physics.joint_give.play_rad`, else none | Half width of the gear play between a drive joint's encoder side and its link, per joint; not negative; redrawn at reset ([drives.md](drives.md#lash-and-the-drives-closing-on-the-link)) |
+| `ankle_spring_play` | device | `[E, C]` | rad | the profile's `physics.ankle_compliance.play_rad`, else none | The same for each crank spring of an asset built with ankle compliance; not negative |
 | `drive_stiffness` | device | `[E, 22]` | ratio | 1 | Realized P gain over the demanded one |
 | `drive_damping` | device | `[E, 22]` | ratio | 1 | Realized D gain over the demanded one |
 | `torque_limit` | device | `[E, 22]` | ratio | 1 | Scale on the torque-speed envelope and the torque cap |

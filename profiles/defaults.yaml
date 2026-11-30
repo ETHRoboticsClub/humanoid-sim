@@ -89,9 +89,13 @@ physics:
   # 10 N m shaking hinge load: stable at 300 to 4000 N m/rad with damping up to 0.3 N m s/rad per crank; 1.0 N m s/rad
   # diverged with springs of 1000 N m/rad or softer once the hinges' friction was removed (it held with the described
   # friction). The damping acts on the light crank arm next to the spring, which rk4's step bounds.
+  # play_rad: half width of the gear play between a crank drive's output and its crank arm (rad; a number for every
+  # crank or a mapping by crank drive, null or absent: none). The spring acts only beyond the play
+  # (transmissions/compliance.py, Lash); the training plant (RobotPlant) moves the spring's target for it every step.
   ankle_compliance:
     stiffness_nm_per_rad: null
     damping_nm_s_per_rad: null
+    play_rad: null
   # Joint give, for an asset built with `build-asset --joint-give JOINT...`: a torsional spring and damper between a
   # drive joint's encoder side (the drive's output, what the measured position reports) and its link
   # (transmissions/compliance.py). Per joint; a number for every joint or a mapping by joint name. A joint the block
@@ -100,9 +104,17 @@ physics:
   # are the caller's (humanoid-learning fits them). An asset without give ignores this block. Kamino treats the PD
   # implicitly; MJWarp (rk4, explicit) held 100 to 20000 N m/rad with damping up to 10 N m s/rad on the V1's hips and
   # knees at 1 ms under a shaking load (docs/drives.md).
+  # play_rad: half width of the gear play between the drive's side and the link (rad; a number for every joint or a
+  # mapping by joint name, null or absent: none), as for the ankle cranks above.
   joint_give:
     stiffness_nm_per_rad: null
     damping_nm_s_per_rad: null
+    play_rad: null
+  # Whether the training plant's drives close on the link, as the robot's do: the P term on the link's angle (the
+  # drive side's plus the give or crank spring angle), the D term on the drive side's velocity, and the link's angle
+  # is what the drive reports. false: the drive regulates and reports its own side and the link sags behind it
+  # unobserved. Has an effect only on an asset with give or crank springs (RobotPlant; SimCore ignores it).
+  link_feedback: false
   # Kamino (beta in Newton 1.6): maximal coordinates, hard joint-limit and contact constraints, P-ADMM forward
   # dynamics, contacts from Newton's collision pipeline. Contact friction mixes by the larger coefficient, as
   # MJWarp does. Not yet checked against MJWarp or the captures (modeled).

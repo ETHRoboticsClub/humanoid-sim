@@ -77,6 +77,14 @@ PARAMS: dict[str, Param] = {
     "joint_give_damping": Param("physics", "give", unit="N m s/rad",
                                 doc="joint give: damping of that spring, per joint; positive. Nominal: the profile's "
                                     "physics.joint_give, else the description's"),
+    "joint_give_play": Param("device", "give", unit="rad",
+                             doc="joint give: half width of the gear play between a drive joint's encoder side and its "
+                                 "link, per joint (an asset built with joint give); not negative, redrawn at reset. "
+                                 "Nominal: the profile's physics.joint_give.play_rad, else none"),
+    "ankle_spring_play": Param("device", "crank", unit="rad",
+                               doc="ankle linkage compliance: half width of the play between a crank drive's output "
+                                   "and its crank arm, per crank (an asset built with ankle compliance); not negative, "
+                                   "redrawn at reset. Nominal: the profile's physics.ankle_compliance.play_rad, else none"),
     "drive_stiffness": Param("device", "drive", doc="drive's realized P gain over the demanded one"),
     "drive_damping": Param("device", "drive", doc="drive's realized D gain over the demanded one"),
     "torque_limit": Param("device", "drive", doc="scale of the torque-speed envelope and torque cap"),

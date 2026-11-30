@@ -137,6 +137,11 @@ class SimCore:
 
         self.springs = compliance_springs(usd_path)
         self.gives = give_springs(usd_path)
+        if (self.springs or self.gives) and (phys.get("link_feedback") or any(
+                (phys.get(block) or {}).get("play_rad") for block in ("joint_give", "ankle_compliance"))):
+            # the training plant's (RobotPlant) mechanisms: this core steps give and springs at a zero target on the drive side
+            self.backend.close()  # Isaac Lab allows one simulation per process
+            raise ValueError("physics.link_feedback and play_rad belong to the training plant (RobotPlant); SimCore does not model them")
         self._springs = torch.tensor([self.backend.joint_names.index(n)
                                       for n in [*self.springs.values(), *self.gives.values()]],
                                      device=device, dtype=torch.long)

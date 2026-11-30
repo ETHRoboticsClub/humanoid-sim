@@ -34,6 +34,24 @@ damping ``c`` (N m s/rad) per joint, from the profile's ``physics.joint_give`` o
 (drive feedback, :meth:`~humanoid_sim.train.plant.RobotPlant.measured`, ``Truth.joint_pos``) stays the drive side's,
 while the link sits ``θ`` further, ``Truth.joint_give_rad``, in the joint's own coordinates. Statics: a torque ``τ`` on
 the link about the joint's axis, held by the drive, deflects the link by ``τ / k`` (:func:`give_deflection`).
+
+Lash. A give or a crank spring may carry play: between the drive's side and the link the gears have a gap of half
+width ``b`` (rad, the joint's own coordinates), and the spring acts only beyond it. With ``θ`` the link's angle past
+the drive's reading, the spring's torque on the link is ``-k (θ - clip(θ, -b, b)) - c θ̇``: none inside the gap,
+the spring beyond it, symmetric. The solver's joint PD carries ``-k (θ - t) - c θ̇`` for a constant target ``t``, so
+the plant moves the target each physics step to ``t = clip(θ + θ̇ Δt, -b, b)``: the clip of the angle the link is
+about to reach (:func:`lash_target`). Beyond the gap this is exactly the spring about the gap's edge; inside it the
+joint is free but for ``k Δt²`` of added inertia about its axis (the extrapolation of a target that follows the
+joint makes the PD resist only a change of velocity), and a target from the angle alone (no extrapolation) would
+add a drag of ``k Δt`` instead (:func:`lash_drag`). Statics: a load ``τ`` held by the drive deflects the link by
+``τ / k + b sign(τ)``, and none when it is zero (:func:`give_deflection`). Damping acts across the gap too (a viscous
+term of the gears), which the fits do not separate from the spring's.
+
+Closing the drive on the link. The robot's drive measures the link (its joint encoder) for the P term and the motor
+for the D term. With ``physics.link_feedback`` the plant does the same: the drive's position, as the bank regulates
+on it and as the policy reads it, is the link's (the drive side plus the give or crank spring angle, drive frame,
+:func:`link_offset`), and its velocity stays the drive side's. Off, the drive regulates and reports the drive side,
+and the link sags behind it unobserved.
 """
 
 from __future__ import annotations
@@ -89,10 +107,44 @@ def resolve_give(desc, patterns) -> tuple[str, ...]:
     return tuple(n for n in candidates if n in chosen)
 
 
-def give_deflection(load: torch.Tensor, stiffness: torch.Tensor) -> torch.Tensor:
-    """Static link deflection ``τ / k`` (rad) under torque ``τ`` (N m) on the link about the joint's axis, held by
-    the drive, for a give of stiffness ``k`` (N m/rad)."""
-    return load / stiffness
+def give_deflection(load: torch.Tensor, stiffness: torch.Tensor, play: torch.Tensor | float = 0.0) -> torch.Tensor:
+    """Static link deflection ``τ / k + b sign(τ)`` (rad) under torque ``τ`` (N m) on the link about the joint's axis,
+    held by the drive, for a give of stiffness ``k`` (N m/rad) and half play ``b`` (rad, none by default): the gap
+    is taken up first, then the spring."""
+    return load / stiffness + play * torch.sign(load)
+
+
+def lash_target(theta: torch.Tensor, theta_dot: torch.Tensor, play: torch.Tensor, dt_s: float) -> torch.Tensor:
+    """The give joint's PD target (rad) for the next step: ``clip(θ + θ̇ Δt, -b, b)``, with ``θ`` the link's angle past
+    the drive's reading, ``θ̇`` its rate, ``b`` the half play and ``Δt`` the physics step. The joint's PD then holds
+    ``-k (θ - t)``: the spring of :func:`lash_torque` to within the extrapolation."""
+    return torch.maximum(torch.minimum(theta + theta_dot * dt_s, play), -play)
+
+
+def lash_torque(theta: torch.Tensor, theta_dot: torch.Tensor, stiffness: torch.Tensor, damping: torch.Tensor,
+                play: torch.Tensor) -> torch.Tensor:
+    """Torque (N m) on the link from the give: ``-k (θ - clip(θ, -b, b)) - c θ̇``. Zero inside the gap, ``-k`` times
+    the overshoot beyond it, odd in ``θ``."""
+    return -stiffness * (theta - torch.maximum(torch.minimum(theta, play), -play)) - damping * theta_dot
+
+
+def lash_drag(stiffness: torch.Tensor, dt_s: float) -> torch.Tensor:
+    """The viscous drag (N m s/rad) a target held at the previous angle, with no extrapolation, adds inside the gap:
+    ``-k (θ_{n+1} - θ_n) = -k Δt θ̇``. It is why :func:`lash_target` extrapolates."""
+    return stiffness * dt_s
+
+
+def lash_inertia(stiffness: torch.Tensor, dt_s: float) -> torch.Tensor:
+    """The inertia (kg m²) :func:`lash_target`'s extrapolated target adds about the give's axis inside the gap:
+    ``k Δt²``."""
+    return stiffness * dt_s * dt_s
+
+
+def link_offset(sign: torch.Tensor, give: torch.Tensor) -> torch.Tensor:
+    """The link's angle past the drive's reading in the drive frame, ``sign · θ``, from the give joint's angle ``θ``
+    (the joint's own coordinates) and the drive's sign: what the drive's position reading gains when it closes on the
+    link instead of its own side."""
+    return sign * give
 
 
 def foot_compliance(jacobian: torch.Tensor, stiffness: torch.Tensor) -> torch.Tensor:
