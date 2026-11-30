@@ -23,6 +23,9 @@ class DriveStepGraph:
             raise ValueError('DriveStepGraph requires CUDA')
         self.core = core
         self.q, self.qd = q.clone(), qd.clone()
+        # the link's angle past each drive's reading (PlantCore.feedback's ``link``), zero unless the plant closes the
+        # drives on the link
+        self.link = torch.zeros(q.shape[0], core.map.num_drives, device=q.device, dtype=q.dtype)
         self.t_ns = torch.zeros((), dtype=torch.int64, device=q.device)
         bank, queue = core.bank, core.bank.queue
         mutable = [bank.frozen, bank.last_kind, bank.winding_heat.heat, bank.winding_heat.limited,
@@ -32,7 +35,7 @@ class DriveStepGraph:
         previous = None if core.last is None else [getattr(core.last, f.name).clone() for f in fields(core.last)]
         # Materialize PlantCore's persistent outputs before tracing; no allocation/rebinding
         # of these buffers may occur on the first replay.
-        core.feedback(self.q, self.qd)
+        core.feedback(self.q, self.qd, self.link)
         core.pre_physics(self.t_ns, self.q, self.qd, core.post_state)
         last = [getattr(core.last, f.name) for f in fields(core.last)]
         if previous is None:
@@ -56,15 +59,18 @@ class DriveStepGraph:
                 dst.copy_(src)
 
     def _run(self) -> tuple[torch.Tensor, DriveFeedback]:
-        fb = self.core.feedback(self.q, self.qd)
+        fb = self.core.feedback(self.q, self.qd, self.link)
         previous = DriveFeedback(fb.position_rad.clone(), fb.velocity_rad_s.clone(),
                                  fb.applied_torque_nm.clone(), fb.demanded_torque_nm.clone())
         target = self.core.pre_physics(self.t_ns, self.q, self.qd, self.core.post_state)
         return target, previous
 
-    def step(self, t_ns: int, q: torch.Tensor, qd: torch.Tensor) -> tuple[torch.Tensor, DriveFeedback]:
+    def step(self, t_ns: int, q: torch.Tensor, qd: torch.Tensor,
+             link: torch.Tensor | None = None) -> tuple[torch.Tensor, DriveFeedback]:
         self.q.copy_(q)
         self.qd.copy_(qd)
+        if link is not None:
+            self.link.copy_(link)
         self.t_ns.fill_(t_ns)
         self.graph.replay()
         return self.target, self.previous_feedback

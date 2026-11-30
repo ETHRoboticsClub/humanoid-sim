@@ -10,6 +10,10 @@ sits between demands and the solver:
   the sensors at the step start, runs the drive bank over the step, writes the solver PD targets and applies
   :attr:`RobotPlant.gantry` (a :class:`~humanoid_sim.world.supports.Gantry`: no rope until a task hangs one, and
   resets keep it);
+* with ``physics.link_feedback`` the drive closes on the link as the robot's does (P on the link angle, D on the drive
+  side's velocity, the link's angle reported): see :mod:`humanoid_sim.transmissions.compliance`; a give or a crank spring
+  may carry play (``physics.joint_give.play_rad``, ``physics.ankle_compliance.play_rad``), which the plant moves the
+  spring's target for every physics step;
 * :meth:`RobotPlant.measured` is what the robot's host would read: drive feedback as the drive reports it (its
   position offset included, in whole encoder counts with ±1 count of jitter, velocity per controller sample with
   its dither, torque with its noise; :class:`~humanoid_sim.devices.reporting.DriveReporting`) as the master holds it
@@ -84,7 +88,9 @@ class Truth:
     root_pose_w: torch.Tensor  # [E, 7] position, quaternion xyzw (env frame origin not subtracted)
     root_lin_vel_w: torch.Tensor  # [E, 3]
     root_ang_vel_b: torch.Tensor  # [E, 3]
-    drive: DriveFeedback  # [E, D] physical drive frame, no offsets
+    # [E, D] physical drive frame, no offsets; with physics.link_feedback its position is the link's (the drive side's
+    # plus the give or crank spring angle), as the drive regulates and reports it
+    drive: DriveFeedback
     contact_forces_w: torch.Tensor | None  # [E, B, 3] net force per body
     # [E, C] each crank arm's angle past its drive's reading (drive frame), in RobotPlant.cranks order; None without
     # ankle compliance. The foot's own deflection is in joint_pos.
@@ -145,6 +151,8 @@ def imu_latency_bounds(specs, nominal_ns: int) -> tuple[float, float]:
 class RobotPlant:
     _stops = None  # StopSolref when crank_stop_stiffness or crank_stop_damping is randomized on MJWarp
     _kamino_stops = None  # KaminoCrankStops: on Kamino, when the profile or the randomization asks for soft stops
+    lash_ids = torch.empty(0, dtype=torch.long)  # the give joints' and crank springs' solver ids (``_init_lash``)
+    link_feedback = False  # the drive closes on the link (``physics.link_feedback``)
 
     def __init__(self, robot, cfg: TrainPlantCfg | None = None, *, imu=None, contacts=None, physics_manager=None):
         """``robot``: the scene's articulation; ``imu`` / ``contacts``: its sensors (optional);
@@ -198,6 +206,7 @@ class RobotPlant:
                                      dtype=torch.long)
         self.drives = self.core.map.drive_names
         d = len(self.drives)
+        self._init_lash()
         self.t_ns = 0
         models = drive_models(self.desc)
         self.drive_models = [models[n] for n in self.drives]
@@ -269,6 +278,14 @@ class RobotPlant:
             raise ValueError("randomizing ankle_spring_* needs an asset built with ankle compliance")
         if used & {"joint_give_stiffness", "joint_give_damping"} and not self.gives:
             raise ValueError("randomizing joint_give_* needs an asset built with joint give")
+        if "joint_give_play" in used and not self.gives:
+            raise ValueError("randomizing joint_give_play needs an asset built with joint give")
+        if "ankle_spring_play" in used and not self.springs:
+            raise ValueError("randomizing ankle_spring_play needs an asset built with ankle compliance")
+        for s in specs:
+            if s.param in ("joint_give_play", "ankle_spring_play") and s.op == "set" and s.range[0] < 0:
+                raise ValueError(f"{s.param}: a play is not negative")
+        self._has_play = bool((self._play_nominal > 0).any()) or bool(used & {"joint_give_play", "ankle_spring_play"})
         if {"friction", "shape_friction"} <= used:
             raise ValueError("choose per-env friction or per-shape friction, not both")
         self.randomizer = Randomizer(specs, {k: v for k, v in nominal.items() if k in used},
@@ -365,7 +382,8 @@ class RobotPlant:
                 "imu_misalignment": mount.expand(e, -1).clone(),
                 "imu_latency": torch.full((e, 1), self.imu_latency_ns / NS_PER_S, device=self.device),
                 "imu_drop_probability": torch.full(
-                    (e, 1), self.imu.cfg.drop_probability if self.imu is not None else 0.0, device=self.device)}
+                    (e, 1), self.imu.cfg.drop_probability if self.imu is not None else 0.0, device=self.device),
+                **self._play_nominal_by_param()}
 
     def _shape_friction(self) -> torch.Tensor:
         import warp as wp
@@ -465,6 +483,11 @@ class RobotPlant:
                 target[env_ids] = v[name][env_ids].to(target.dtype)
         if "latency" in v:
             self.latency_ns[env_ids] = (v["latency"][env_ids] * NS_PER_S).round().to(torch.int64)
+        if len(self.lash_ids):
+            self.play_rad[env_ids] = self._play_nominal[env_ids]
+            for name, cols in self._play_columns.items():
+                if name in v:
+                    self.play_rad[env_ids, cols[0]:cols[1]] = v[name][env_ids].to(self.play_rad.dtype)
         if "joint_friction_ratio" in v or "joint_friction" in v:
             # The relief follows the static friction in the solver, randomized or not.
             static = v.get("joint_friction", self._nominal_physics["joint_friction"])[env_ids]
@@ -483,6 +506,71 @@ class RobotPlant:
                 if not bool(((p >= 0) & (p <= 1)).all()):
                     raise ValueError("imu_drop_probability must be in [0, 1]")
                 self.imu.drop_probability[env_ids] = p.to(self.imu.drop_probability.dtype)
+
+    # -- joint give and crank spring: play and the drive's closing on the link -----------------------
+
+    def _init_lash(self) -> None:
+        """The give joints' and crank springs' play and the drive-frame map of the link: ``lash_ids`` are the solver ids
+        of the give joints then the crank springs (the springs the plant moves the target of), ``play_rad`` their
+        realized half play ``[E, G + C]`` (the profile's, per joint or crank, else none, and what the randomization
+        draws), ``link_feedback`` whether the drive closes on the link (``physics.link_feedback``)."""
+        e, dev = self.num_envs, self.device
+        physics = self.profile["physics"]
+        self.link_feedback = bool(physics.get("link_feedback", False))
+        self.lash_ids = torch.cat([self.give_ids, self.spring_ids])
+        g, c = len(self.give_ids), len(self.spring_ids)
+        cranks = [d for d in self.cranks if d in self.springs]
+        by_joint = {d.joints[0]: n for n, d in self.desc.drives.items() if d.crank is None and len(d.joints) == 1}
+        self._link_drive = torch.tensor([self.drives.index(by_joint[j]) for j in self.give_joints]
+                                        + [self.drives.index(d) for d in cranks], device=dev, dtype=torch.long)
+        self._link_sign = torch.tensor([float(self.desc.drives[by_joint[j]].sign) for j in self.give_joints]
+                                       + [float(self.desc.drives[d].sign) for d in cranks], device=dev)
+        self._link = torch.zeros(e, len(self.drives), device=dev)
+
+        def nominal(block: str, names: list[str]) -> torch.Tensor:
+            knob = (physics.get(block) or {}).get("play_rad")
+            out = []
+            for n in names:
+                v = knob.get(n) if isinstance(knob, dict) else knob
+                v = 0.0 if v is None else float(v)
+                if not math.isfinite(v) or v < 0:
+                    raise ValueError(f"physics.{block}.play_rad needs a non-negative value for {n}, not {v!r}")
+                out.append(v)
+            return torch.tensor(out, device=dev, dtype=torch.float32)
+
+        self._play_nominal = (torch.cat([nominal("joint_give", self.give_joints), nominal("ankle_compliance", cranks)])
+                              .expand(e, -1).clone())
+        self.play_rad = self._play_nominal.clone()
+        self._play_columns = {"joint_give_play": (0, g), "ankle_spring_play": (g, g + c)}
+        self._lash_dt_s = self.period_ns / NS_PER_S
+
+    def _play_nominal_by_param(self) -> dict[str, torch.Tensor]:
+        """The nominal play per randomizable parameter ``[E, G]`` and ``[E, C]``."""
+        columns = getattr(self, "_play_columns", {})  # a plant without give or springs (a test's recorder) has none
+        return {name: self._play_nominal[:, a:b].clone() for name, (a, b) in columns.items() if b > a}
+
+    def _link_offset(self) -> torch.Tensor | None:
+        """The link's angle past the drive's reading, drive frame ``[E, D]`` (zero for drives without give), when the
+        drive closes on the link (``physics.link_feedback``); else None: it closes on its own side."""
+        if not self.link_feedback or not len(self.lash_ids):
+            return None
+        from humanoid_sim.transmissions.compliance import link_offset
+
+        self._link.zero_()
+        self._link[:, self._link_drive] = link_offset(self._link_sign, self.robot.data.joint_pos.torch[:, self.lash_ids])
+        return self._link
+
+    def _lash_targets(self) -> None:
+        """The give joints' and crank springs' PD targets for the coming step, from the link's state: the play's clip
+        (:func:`~humanoid_sim.transmissions.compliance.lash_target`), written into the step's targets."""
+        if not len(self.lash_ids) or not self._has_play:
+            return
+        from humanoid_sim.transmissions.compliance import lash_target
+
+        data = self.robot.data
+        self._targets[:, self.lash_ids] = lash_target(
+            data.joint_pos.torch[:, self.lash_ids], data.joint_vel.torch[:, self.lash_ids], self.play_rad,
+            self._lash_dt_s).to(self._targets.dtype)
 
     def attach_log(self, log) -> None:
         """Log signals into ``log`` (a :class:`~humanoid_sim.signals.log.SignalLog`) from now on."""
@@ -560,12 +648,13 @@ class RobotPlant:
         if self._contact_capacity is not None:
             self._contact_capacity.check()
         q, qd = self.solver_state()
+        link = self._link_offset()
         if self._drive_graph is None:
-            fb = self.core.feedback(q, qd)
+            fb = self.core.feedback(q, qd, link)
         else:
             # The graph snapshots the preceding drive output before advancing the bank.
             # Sensor delivery uses a separate graph with its own registered RNG.
-            target, fb = self._drive_graph.step(self.t_ns, q, qd)
+            target, fb = self._drive_graph.step(self.t_ns, q, qd, link)
         self._push_history(self._sample(fb))
         if self.imu is not None:
             data = self.imu_sensor.data
@@ -574,6 +663,7 @@ class RobotPlant:
         if self._drive_graph is None:
             target = self.core.pre_physics(self.t_ns, q, qd, self.core.post_state)  # feedback converted q above
         self._targets[:, self.solver_joint_ids] = target.to(self._targets.dtype)
+        self._lash_targets()
         tc = self.robot.actuators.target_command
         tc.set_position_index(value=self._targets)
         tc.set_velocity_index(value=torch.zeros_like(self._targets))
@@ -612,7 +702,7 @@ class RobotPlant:
 
     def measured(self) -> Measured:
         q, qd = self.solver_state()
-        drive = self._sample(self.core.feedback(q, qd))
+        drive = self._sample(self.core.feedback(q, qd, self._link_offset()))
         return Measured(drive, replace(self._hist), self._hist_ns, self.imu.samples if self.imu is not None else None)
 
     def truth(self) -> Truth:
@@ -624,7 +714,8 @@ class RobotPlant:
             spring = data.joint_pos.torch[:, self.spring_ids] * self._spring_sign
         give = data.joint_pos.torch[:, self.give_ids] if len(self.give_ids) else None
         return Truth(q, qd, data.root_link_pose_w.torch, data.root_com_vel_w.torch[:, :3],
-                     data.root_com_ang_vel_b.torch, self.core.feedback(*self.solver_state()), forces, spring, give)
+                     data.root_com_ang_vel_b.torch, self.core.feedback(*self.solver_state(), self._link_offset()), forces, spring,
+                     give)
 
     # -- reset ------------------------------------------------------------------------------------
 
