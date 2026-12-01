@@ -65,10 +65,10 @@ IMU sample times (``sample_ns``, ``stamp_ns``) are plant time; the feedback regi
 ``written_mono_ns`` map them to the host clock.
 
 The feedback is what the robot's master reads, not the plant's exact state: each drive's reading is reported as
-the drive reports it (whole encoder counts, velocity dither and torque noise), held between the master's samples
-(3.0 to 7.5 ms apart) and published 2.24 ms after a sample, as in training (:class:`_MeasuredFeedback`). Each
-demand's arrival is moved by the profile's measured command jitter. A RESET keeps the IMU's bias; a session's start
-draws it.
+the drive reports it (whole encoder counts, the motor encoder's velocity, torque noise), held between the master's
+samples (3.0 to 7.5 ms apart) and published 2.24 ms after a sample, as in training (:class:`_MeasuredFeedback`).
+Each demand's arrival is moved by the profile's measured command jitter. A RESET keeps the IMU's bias; a session's
+start draws it.
 """
 
 from __future__ import annotations
@@ -119,7 +119,8 @@ FIDELITY_GAPS = [
     "command path's uniform jitter (devices.command_path.jitter_ns); not measured per family",
     "drive feedback is the plant's drive-frame state after each physics step with the applied and demanded torque of "
     "that step; where the profile has the measurements (devices.encoders, devices.feedback_*; the V1 has them, the "
-    "G1 does not) it is reported in whole encoder counts with velocity dither and torque noise, held between "
+    "G1 does not) it is reported in whole encoder counts, velocity in whole motor-encoder increments per sample "
+    "(0x34CA; its noise unmeasured, none added) and torque with noise, held between "
     "samples (3.0-7.5 ms apart, drawn independently: no lag-1 correlation) and published 2.24 ms after a sample "
     "(its median, no spread). No position offset; the position's one-count jitter is left to Controls' fake drive",
 ]
@@ -202,8 +203,8 @@ def _queue_capacity(max_delay_ns: int, bus_period_ns: int, period_ns: int) -> in
 
 class _MeasuredFeedback:
     """The drive feedback as the master reads it, from the plant's exact drive-frame state: reported by the drive
-    (:class:`~humanoid_sim.devices.reporting.DriveReporting`: whole encoder counts, the measured velocity dither and
-    torque noise) and held between the master's samples, each visible after the publish delay
+    (:class:`~humanoid_sim.devices.reporting.DriveReporting`: whole encoder counts, the motor encoder's velocity, the
+    measured torque noise) and held between the master's samples, each visible after the publish delay
     (:class:`~humanoid_sim.devices.sampling.FeedbackSampler`). They are the training plant's models on the same
     profile measurements; the position's one-count jitter stays with Controls' fake drive, which adds its own to
     what it is given (counts it receives are whole counts, which it rounds to themselves). A robot whose profile has
@@ -257,7 +258,7 @@ class _MeasuredFeedback:
 
     def __call__(self, t_ns: int, fb: DriveFeedback) -> DriveFeedback:
         """What the master reads at plant time ``t_ns`` of the plant's ``fb`` ``[1, D]`` (a repeated call at the same
-        time returns the same sample, with its dither and noise drawn again)."""
+        time returns the same sample, with its noise drawn again)."""
         if not self.active:
             return fb
         if self.graph is None:
