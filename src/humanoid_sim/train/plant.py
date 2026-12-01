@@ -80,6 +80,9 @@ class TrainPlantCfg:
     # target-shaped on top (explicit over the step); "demand", each env's reset demand's (its realized scales included),
     # integrated by the solver (implicitly on Kamino; MJWarp's rk4 is explicit), written at reset.
     solver_gains: str = "baseline"
+    # Move every shaped target ahead by one period of the joint's velocity (PlantCfg.target_lead): the implicit PD's
+    # P term then lags no more than the drive's own loop does. Meant with solver_gains "demand" on Kamino.
+    target_lead: bool = False
 
 
 @dataclass
@@ -191,6 +194,7 @@ class RobotPlant:
                                                                   queue_capacity=cfg.queue_capacity,
                                                                   **profile_current(self.profile),
                                                                   solver_gains=cfg.solver_gains,
+                                                                  target_lead=cfg.target_lead,
                                                                   device=str(self.device)), solver_joint_names=physical)
         self.solver_joint_ids = torch.tensor([robot.joint_names.index(n) for n in self.core.solver_map.joint_names],
                                             device=self.device)

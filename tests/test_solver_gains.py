@@ -23,8 +23,9 @@ def desc():
     return Description.load("ethrc_v1")
 
 
-def _plant(desc, mode=None, *, envs=2, native=True, period_ns=STEP_5MS):
-    cfg = PlantCfg(dtype=D64, physics_period_ns=period_ns, **({} if mode is None else {"solver_gains": mode}))
+def _plant(desc, mode=None, *, envs=2, native=True, period_ns=STEP_5MS, lead=False):
+    cfg = PlantCfg(dtype=D64, physics_period_ns=period_ns, target_lead=lead,
+                   **({} if mode is None else {"solver_gains": mode}))
     plant = PlantCore(desc, list(desc.joints), envs, cfg,
                       solver_joint_names=native_joint_names(desc) if native else None)
     plant.friction_relief.zero_()  # the shaped target then depends on the drive law alone
@@ -167,13 +168,14 @@ def test_demand_gains_leave_the_pd_to_the_solver(desc, native):
     assert (targets["baseline"][0] - targets["baseline"][1]).abs().max() > 1e-3
 
 
-def test_crank_step_is_stable_at_5ms_with_kamino_pd(desc):
+@pytest.mark.parametrize("lead", [False, True])
+def test_crank_step_is_stable_at_5ms_with_kamino_pd(desc, lead):
     """A crank's step response at 160/4.2 and a 5 ms step on Kamino's implicit joint PD (Newton 1.6.1,
     solvers/kamino/_src/kinematics/joints.py: the PD row adds dt kd + dt^2 kp to the joint's inertia), the shaft alone
     (inertia: fixture armature 0.0015 kg m^2, the lightest the PACE fits gave) and the target from the plant: with
     demand gains it settles on the target without overshoot growing; the plant is the code under test, the solver a
     stand-in for it."""
-    plant = _plant(desc, "demand", envs=1)
+    plant = _plant(desc, "demand", envs=1, lead=lead)
     sm = plant.solver_map
     crank = plant.map.drive_names.index("maxonHEJ50L_ANK1")
     col = int(sm._lin_j[crank])
@@ -224,3 +226,21 @@ def test_replay_refuses_or_reports_gain_warnings(desc):
     assert report["warned_drives"] == [d for d, f in zip(plant.map.drive_names, flagged.tolist(), strict=True) if f]
     with pytest.raises(ValueError, match="solver_gains"):
         _run_steps(None, SimpleNamespace(), None, None, "demand")
+
+
+def test_target_lead_moves_the_target_by_one_period_of_velocity(desc):
+    """With the lead the shaped target is the one without it plus the period times the joint's velocity, so an
+    implicit PD row's P term, ``k0 (target - q - dt qd+)``, is the step start's up to ``k0 dt (qd+ - qd)``."""
+    targets = {}
+    for lead in (False, True):
+        plant = _plant(desc, "demand", lead=lead)
+        kp, kd = _gains(plant)
+        q = _standing(plant, 2)
+        plant.reset(torch.arange(2), _demand(plant, q, kp, kd, 2))
+        qd = torch.zeros_like(q)
+        qd[:, plant.actuated] = 0.4
+        targets[lead] = plant.pre_physics(0, q, qd)
+    a = plant.actuated
+    torch.testing.assert_close(targets[True][:, a] - targets[False][:, a], torch.full_like(targets[True][:, a], 0.4 * 5e-3))
+    passive = [j for j in range(targets[True].shape[1]) if j not in set(a.tolist())]
+    torch.testing.assert_close(targets[True][:, passive], targets[False][:, passive])

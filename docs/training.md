@@ -56,6 +56,7 @@ It prints how many robots still have their base above 0.6 m at the end. A rigid 
 | `compile` | `False` | Fuse the captured drive and IMU math with `torch.compile`; requires `cuda_graph` |
 | `queue_capacity` | `8` | Demands in flight per env; needs at least (max latency + drive delay) / demand period + 1 |
 | `physics_overrides` | `{}` | Explicit nested overrides of the profile's physics settings |
+| `target_lead` | `False` | Move every shaped target ahead by one period of the joint's velocity, so an implicit solver PD takes its P term at the step start rather than adding `k0 dt` of damping; meant with `solver_gains="demand"` on Kamino ([drives.md](drives.md#solver-gains-from-the-demand)) |
 | `solver_gains` | `"baseline"` | The solver PD's per-episode gains: the description's baseline, every drive's own gains target-shaped on top; or `"demand"`, the gains of the demand each reset puts in force, realized scales included, so the solver integrates the drives' PD ([drives.md](drives.md#solver-gains-from-the-demand)) |
 
 Pass the same `physics_overrides` to `robot_scene_cfg`, `robot_sim_cfg`, `robot_build` and `TrainPlantCfg`.

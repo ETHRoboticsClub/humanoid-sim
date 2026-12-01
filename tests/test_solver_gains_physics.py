@@ -1,6 +1,6 @@
 """TrainPlantCfg.solver_gains="demand" on Kamino at the training plant's 5 ms step: a reset demand's gains reach the
 solver (with and without the drive graph), and an ankle crank answers a 0.1 rad step at 160/4.2 and settles, on a crank
-shaft as light as the PACE fits make it.
+shaft as light as the PACE fits make it, with and without the target lead.
 
 The V1 hangs by its base on the rigid asset, without gravity (the step's settled error is then the hinges' friction's
 alone). Every drive holds the pose it starts in at its baseline gains, the cranks at the fixture's 160 and 4.2.
@@ -33,8 +33,8 @@ def _cuda():
 
 
 @pytest.mark.physics
-@pytest.mark.parametrize("cuda_graph", [False, True])
-def test_demand_gains_reach_kamino_and_a_crank_step_settles_at_5ms(request, cuda_graph):
+@pytest.mark.parametrize(("cuda_graph", "lead"), [(False, False), (True, False), (False, True)])
+def test_demand_gains_reach_kamino_and_a_crank_step_settles_at_5ms(request, cuda_graph, lead):
     _cuda()
     from humanoid_sim.sim import SimCore
     from humanoid_sim.train.plant import RobotPlant, TrainPlantCfg
@@ -44,7 +44,7 @@ def test_demand_gains_reach_kamino_and_a_crank_step_settles_at_5ms(request, cuda
                   period_ns=PERIOD_NS, gravity_m_s2=(0.0, 0.0, 0.0), physics_overrides=overrides)
     request.addfinalizer(sim.close)
     plant = RobotPlant(sim.backend.robot, TrainPlantCfg(
-        reporting=False, feedback_sampling=False, cuda_graph=cuda_graph, solver_gains="demand",
+        reporting=False, feedback_sampling=False, cuda_graph=cuda_graph, solver_gains="demand", target_lead=lead,
         physics_overrides=overrides, randomization=[
             {"param": "joint_armature", "joints": "ankle_drive_.*", "dist": "uniform",
              "range": [CRANK_ARMATURE, CRANK_ARMATURE], "op": "set", "levels": False},

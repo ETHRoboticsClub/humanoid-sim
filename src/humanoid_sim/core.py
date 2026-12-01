@@ -19,6 +19,13 @@ blending, the external and friction-relief torques, and any gains a later demand
 disables, or gives no positive stiffness and damping, keeps its baseline. :attr:`PlantCore.solver_gains_changed` tells
 the front end to write ``k0, d0`` to the solver.
 
+Target lead (:attr:`PlantCfg.target_lead`): an implicit solver PD (Kamino's row; MJWarp's ``implicitfast`` damping)
+evaluates its P term at the step's end, ``k0 (target − q − dt q̇⁺)``, which for an overdamped drive is the extra damping
+``k0·dt`` (at 160 N m/rad and 5 ms, 0.8 N m s/rad on the cranks' 4.2): the joint lags its demand more than the drive
+does. With the lead every shaped target moves ahead by ``dt q̇`` (the step-start velocity), so the P term is the
+step-start one, as the drive's own fast loop has it, and only ``−k0 dt (q̇⁺ − q̇)`` stays implicit. Meant for
+``"demand"`` gains on an implicit solver; on MJWarp's ``rk4`` it is velocity feedback the explicit step must carry.
+
 The physics backend owns stepping; this class owns no solver state. Step 1 of a step converts the state step 5
 of the previous step converted, so :meth:`PlantCore.feedback` keeps the drive-frame state and
 :meth:`PlantCore.pre_physics` takes it (``state``) instead of running the transmission again. Times may be 0-d
@@ -62,6 +69,7 @@ class PlantCfg:
     output_current_limit: bool = False  # clip applied torque at the output current limit (profile devices.current)
     winding_i2t: bool = False  # limit applied torque to nominal while the winding is hot (profile devices.current)
     solver_gains: str = "baseline"  # the solver PD's per-episode gains: "baseline" or "demand" (module docstring)
+    target_lead: bool = False  # move shaped targets ahead by one period of the joint's velocity (module docstring)
     device: str = "cpu"
     dtype: torch.dtype = torch.float32
 
@@ -221,6 +229,8 @@ class PlantCore:
         target = q.clone()
         a = self.actuated
         target[:, a] = shaped_position_target(q[:, a], qd[:, a], tau[:, a], self.k0[:, a], self.d0[:, a])
+        if self.cfg.target_lead:
+            target[:, a] += qd[:, a] * (self.cfg.physics_period_ns * 1e-9)
         return target
 
     def _relief(self, qd: torch.Tensor, out: DriveOutput) -> torch.Tensor:
