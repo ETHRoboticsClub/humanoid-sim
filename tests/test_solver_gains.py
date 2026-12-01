@@ -203,3 +203,24 @@ def test_crank_step_is_stable_at_5ms_with_kamino_pd(desc):
     assert (error[1:] * error[:-1] < 0).sum() <= 2  # no step-to-step sign flipping: no 100 Hz ringing
     assert not plant.gain_warnings.any()
 
+
+def test_replay_refuses_or_reports_gain_warnings(desc):
+    """A capture-gain replay refuses a run with gain warnings (its solver gains should leave none); a baseline-gain
+    replay, which shapes the capture's gains as training does, reports them by drive."""
+    from types import SimpleNamespace
+
+    from humanoid_sim.replay.gains import check_run_gain_support
+    from humanoid_sim.replay.replay import _run_steps
+
+    plant = _plant(desc)
+    kp, kd = _gains(plant)
+    plant.submit(_demand(plant, _standing(plant, 2), kp, kd, 2), torch.zeros(2, dtype=torch.long))
+    assert plant.gain_warnings.any()
+    with pytest.raises(RuntimeError, match="gain support"):
+        check_run_gain_support(plant)
+    report = check_run_gain_support(plant, refuse=False)
+    flagged = outside_stable_region(kp, kd, plant.drive_stiffness, plant.drive_damping)
+    assert report["drive_warning"]
+    assert report["warned_drives"] == [d for d, f in zip(plant.map.drive_names, flagged.tolist(), strict=True) if f]
+    with pytest.raises(ValueError, match="solver_gains"):
+        _run_steps(None, SimpleNamespace(), None, None, "demand")

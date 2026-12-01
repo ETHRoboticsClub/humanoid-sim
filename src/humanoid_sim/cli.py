@@ -137,13 +137,15 @@ def cmd_replay(args) -> int:
     period_ns = sim.period_ns
     t = time.time()
     res = replay(cap, sim, duration_s=args.duration, base_motion=args.base if moving else None,
-                 demand_delay_ns=int(round(args.demand_delay_ms * 1e6)), base_acceleration=acceleration, effort=effort)
+                 demand_delay_ns=int(round(args.demand_delay_ms * 1e6)), base_acceleration=acceleration, effort=effort,
+                 solver_gains=args.solver_gains)
     wall = time.time() - t
     integrator = sim.integrator
     delay = f"_demand{args.demand_delay_ms:+g}ms" if args.demand_delay_ms else ""
     selfcol = "_noselfcol" if args.no_self_collision else ""
+    gains = "" if args.solver_gains == "capture" else f"_gains-{args.solver_gains}"
     out = Path(args.out) / (f"{cap.dataset_id}_{sim.solver}_{integrator}_{period_ns // 1000}us_base-{args.base}"
-                            f"{delay}{selfcol}")
+                            f"{delay}{selfcol}{gains}")
     if acceleration is not None or effort is not None or coordinates is not None:
         out = out / "explicit-inputs"
         if out.exists():
@@ -536,6 +538,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a bag: seconds replayed before the window, so the start-up transient is not scored")
     r.add_argument("--demand-delay-ms", type=float, default=0.0,
                    help="apply each recorded demand this much after its stamp (negative: before)")
+    r.add_argument("--solver-gains", choices=("capture", "baseline"), default="capture",
+                   help="the solver PD's gains: the capture's own (default), or the description's baseline with the "
+                        "capture's gains target-shaped on top, as the training plant runs by default")
     r.add_argument("--out", default="outputs/replay")
     from humanoid_sim.replay.effort import add_effort_args
     from humanoid_sim.replay.inertial import add_acceleration_args
