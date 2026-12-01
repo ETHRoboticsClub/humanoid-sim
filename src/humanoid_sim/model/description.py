@@ -192,6 +192,15 @@ class Description:
     # -- inventory --------------------------------------------------------------------------------
 
     @cached_property
+    def unactuated_joints(self) -> frozenset[str]:
+        """The URDF's movable joints without an actuators.yaml entry (a G1's head seat), which the asset build
+        welds at zero (``model.weld_unlisted_joints``)."""
+        import xml.etree.ElementTree as ET
+
+        movable = {j.get("name") for j in ET.parse(self.urdf_path).getroot().findall("joint") if j.get("type") != "fixed"}
+        return frozenset(movable - set(self.joints))
+
+    @cached_property
     def joints(self) -> dict[str, Joint]:
         out = {}
         families = self.table.get("families", {})
