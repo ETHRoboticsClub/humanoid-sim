@@ -431,6 +431,7 @@ def test_a_replay_runs_the_solver_pd_at_the_captures_gains(request, device):
     stiffness = sim.backend.robot.data.joint_stiffness.torch[:, ids].to(plant.k0.dtype)
     assert torch.allclose(plant.k0[:, lin_j], kp[lin_d].expand(4, -1))
     assert torch.allclose(stiffness, kp[lin_d].expand(4, -1), rtol=1e-5)
+    assert torch.allclose(plant.solver_stiffness, kp.expand(4, -1))  # what the gain check compares a demand with
 
 
 @pytest.mark.physics

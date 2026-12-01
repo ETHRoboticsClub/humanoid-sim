@@ -215,6 +215,8 @@ def solver_gains_of(sim: SimCore, stiffness: torch.Tensor, damping: torch.Tensor
     k0, d0 = plant.solver_map.joint_space_gains(kp, kd, standing)
     plant.drive_stiffness.copy_(kp)
     plant.drive_damping.copy_(kd)
+    plant.solver_stiffness.copy_(kp.expand_as(plant.solver_stiffness))
+    plant.solver_damping.copy_(kd.expand_as(plant.solver_damping))
     plant.k0.copy_(k0.expand_as(plant.k0))
     plant.d0.copy_(d0.expand_as(plant.d0))
     robot = sim.backend.robot

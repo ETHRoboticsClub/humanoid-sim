@@ -56,6 +56,7 @@ It prints how many robots still have their base above 0.6 m at the end. A rigid 
 | `compile` | `False` | Fuse the captured drive and IMU math with `torch.compile`; requires `cuda_graph` |
 | `queue_capacity` | `8` | Demands in flight per env; needs at least (max latency + drive delay) / demand period + 1 |
 | `physics_overrides` | `{}` | Explicit nested overrides of the profile's physics settings |
+| `solver_gains` | `"baseline"` | The solver PD's per-episode gains: the description's baseline, every drive's own gains target-shaped on top; or `"demand"`, the gains of the demand each reset puts in force, realized scales included, so the solver integrates the drives' PD ([drives.md](drives.md#solver-gains-from-the-demand)) |
 
 Pass the same `physics_overrides` to `robot_scene_cfg`, `robot_sim_cfg`, `robot_build` and `TrainPlantCfg`.
 They merge into the profile without editing its files, so simulation timing, model transformations,
@@ -83,7 +84,7 @@ Isaac Lab's `ManagerBasedRLEnv.step` calls each action term's `process_actions` 
 2. `apply_actions()` calls `RobotPlant.pre_physics()`. With the state at the start of the physics step it appends drive feedback to the history and steps the IMU delivery model; then it runs the drive bank over the step (every demand in force during the step, weighted by the time it covers), maps drive torque to joint torque through the ankle transmission, writes the position target that makes the solver's constant PD produce that torque, and adds the gantry rope's force (`plant.gantry`, nothing until a rope is hung). `plant.t_ns` then advances by one physics period.
 3. When envs finish an episode, Isaac Lab runs the reset events, which write the new state, and then the action manager's reset, which calls `RobotPlant.reset(env_ids)`.
 
-The solver's PD gains are constant per joint and written once at spawn. The drives' own gains, the torque-speed envelope and the torque cap are all realized by moving the position target ([target shaping](glossary.md#target-shaping), see [drives.md](drives.md)), so nothing in the solver model changes while training steps.
+The solver's PD gains are constant per joint and written once at spawn. The drives' own gains, the torque-speed envelope and the torque cap are all realized by moving the position target ([target shaping](glossary.md#target-shaping), see [drives.md](drives.md)), so nothing in the solver model changes while training steps. With `solver_gains="demand"` the solver's gains follow the demand each reset puts in force, written before the first step after the reset; within an episode nothing in the solver model changes either.
 
 ## Build the robot USD first
 
@@ -279,7 +280,7 @@ Positions are in the [drive frame](glossary.md#drive-frame). For a 1:1 drive tha
 
 `sent_ns` is an `[E]` int64 tensor: when the demand leaves the EtherCAT master, in nanoseconds on the plant clock. `self.plant.t_ns` is now, the start of the first physics step of this env step. Drive `d` of env `e` applies the demand from `sent_ns[e] + latency[e, d]`, where `latency` is the nominal figure when it isn't randomized: the profile's `devices.command_path.frame_to_drive_ns` less the drive's own delay (0.3 ms on the V1, 5.3 ms less 5.0 ms), zero for a profile without a `command_path`; randomization draws replace it. The profile's `command_path.jitter_ns` (±1.2 ms on the V1) then moves each arrival by a uniform draw, per demand and drive, always on. A demand that arrives inside a physics step is in force for the part of the step it covers. Demands never overtake each other on a drive: an arrival earlier than the last queued one is moved to it. When a queue is full, its oldest pending demand is dropped, so size `queue_capacity` for your submit rate and maximum latency.
 
-The [baseline gains](glossary.md#baseline-gains) (`plant.core.drive_stiffness`, `plant.core.drive_damping`, from humanoid-urdf) are also the solver gains. Target shaping is guaranteed stable for demanded gains up to twice the baseline; `plant.core.gain_warnings` (`[E, 22]` bool, cleared at reset) marks drives that received an enabled demand above that.
+The [baseline gains](glossary.md#baseline-gains) (`plant.core.drive_stiffness`, `plant.core.drive_damping`, from humanoid-urdf) are also the solver gains, unless `solver_gains="demand"` puts each env's solver gains at its reset demand's (`plant.core.solver_stiffness`, `plant.core.solver_damping`, `[E, 22]`). Target shaping is guaranteed stable for demanded gains up to twice the solver gains; `plant.core.gain_warnings` (`[E, 22]` bool, cleared at reset) marks drives that received an enabled demand above that.
 
 ## Scoring a closed-loop run
 
