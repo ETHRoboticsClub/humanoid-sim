@@ -15,11 +15,12 @@ sits between demands and the solver:
   may carry play (``physics.joint_give.play_rad``, ``physics.ankle_compliance.play_rad``), which the plant moves the
   spring's target for every physics step;
 * :meth:`RobotPlant.measured` is what the robot's host would read: drive feedback as the drive reports it (its
-  position offset included, in whole encoder counts with ±1 count of jitter, velocity per controller sample with
-  its dither, torque with its noise; :class:`~humanoid_sim.devices.reporting.DriveReporting`) as the master holds it
-  between the drive's samples (:class:`~humanoid_sim.devices.sampling.FeedbackSampler`), a short per-step history of
-  it, and the raw IMU samples received so far (sensor frame, receipt stamps). :meth:`RobotPlant.truth` is everything
-  else, for critics and rewards;
+  position offset included, in whole encoder counts with ±1 count of jitter, velocity in whole motor-encoder
+  increments per controller sample (EPOS4 0x34CA), torque with its noise;
+  :class:`~humanoid_sim.devices.reporting.DriveReporting`) as the master holds it between the drive's samples
+  (:class:`~humanoid_sim.devices.sampling.FeedbackSampler`), a short per-step history of it, and the raw IMU samples
+  received so far (sensor frame, receipt stamps). :meth:`RobotPlant.truth` is everything else, for critics and
+  rewards;
 * :meth:`RobotPlant.reset` writes the state of the envs being reset and redraws their device parameters;
   :meth:`RobotPlant.set_level` redraws everything at a new randomization level (solver writes: rare);
 * :meth:`RobotPlant.log` writes named signals of a few envs into a Rerun recording at plant time
@@ -62,7 +63,7 @@ class TrainPlantCfg:
     seed: int = 0
     feedback_history: int = 16  # physics steps of drive feedback kept for :meth:`RobotPlant.measured`
     reporting: bool = True  # measured drive feedback quantized as the drive reports it
-    feedback_noise: bool = True  # with reporting: velocity dither and torque noise (profile devices.feedback_noise)
+    feedback_noise: bool = True  # with reporting: torque noise (profile devices.feedback_noise)
     feedback_sampling: bool = True  # hold the drive's last sample between samples (profile devices.feedback_sampling)
     cuda_graph: bool = False  # capture drive math and IMU delivery; CUDA only
     compile: bool = False  # fuse drive and IMU math before capture; requires cuda_graph
