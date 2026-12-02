@@ -8,6 +8,7 @@ Around the robot, humanoid-sim has a ground (a flat plane, a heightfield terrain
 | Heightfield terrain | `robot_scene_cfg(..., terrain=...)` | `SimCore(..., terrain=...)`, `replay --terrain FILE` | `serve --terrain FILE` |
 | Mesh terrain (stairs, edged ramps; [Kamino](#triangle-mesh-terrain)) | `robot_scene_cfg(..., terrain=mesh_terrain_cfg(...))` | `SimCore(..., terrain=...)`, `replay --terrain FILE` | `serve --terrain FILE` |
 | Static boxes (walls, furniture) | `robot_scene_cfg(..., scene=...)` | none | `--scene` and `--spawn` |
+| A whole room in one USD file ([below](#a-room-in-one-usd-file)) | `robot_scene_cfg(..., room=Room.load(...))` | none | `--room` and `--spawn-at` |
 | Moving and free objects | `robot_scene_cfg(..., objects=...)`, driven by `ObjectsDriver` | `SimCore(..., objects=...)` | `--objects` |
 | Start pose | `robot_scene_cfg(..., pose=...)`: `"home"` (default) or `"standing"` | the capture's first measured drive positions | the profile's `poses.start` (V1 `standing`, G1 `home`) or `--pose`; `RESET` can pick either |
 | Free base | always | none | `--support free` |
@@ -332,6 +333,61 @@ The broadphase tests every robot shape against every static shape in every world
 ### Solver support
 
 `tests/test_mesh_terrain.py` stands the V1 (and the G1 on MJWarp) on the same pyramid of stairs as convex pieces, on the platform, on a lower ring and at the platform's edge, and lands the V1 on it from 0.3 m. On an L4 every piece case passed on MJWarp and on Kamino, as the boxes cases do; the triangle-mesh cases on MJWarp are the expected failures.
+
+## A room in one USD file
+
+A room's parts can come as one USD file instead of separate files and options: its boxes, its convex pieces, its scan, its splat, its lights, its gantry crane and the named points the robot can start at, each with the heading and the pose it starts in. The code is in `src/humanoid_sim/world/room.py`.
+
+### The file
+
+The file (schema `humanoid-sim-room/v1`, written as `.usda`) is in the room's own frame, the scan's, in metres, z up, the floor at z = 0. Its default prim is `/Room`:
+
+| Prim | What it holds |
+|---|---|
+| `/Room/Boxes/box_NNNN` | The static boxes as `Cube` prims, as a scene writes them; `humanoid:wall` on each when the boxes say which are walls, `humanoid:floorCorners` (the scan floor's outline) on `/Room/Boxes` |
+| `/Room/Hulls/hull_NNNN` | The convex pieces as `Mesh` prims with the `convexHull` approximation |
+| `/Room/Scan` | The scan's mesh, texture and floor texture as asset attributes (`humanoid:mesh`, `humanoid:texture`, `humanoid:floorTexture`), their SHA-256 digests in its custom data |
+| `/Room/Splat` | The splat file as a payload, its digest in its custom data |
+| `/Room/Lights`, `/Room/Sun` | The [lighting](rtx-sensors.md#lights) as UsdLux prims, fixtures in the room's frame; the dome and ambient settings as attributes of `/Room/Lights` |
+| `/Room/Gantry` | The [gantry crane](#gantry-crane), one `humanoid:gantry:<field>` attribute per `GantryRig` field, in the room's frame |
+| `/Room/Spawns/<name>` | A spawn point: an Xform with a translation in x and y and a turn about z (its yaw), and `humanoid:pose`, `home` or `standing`; `humanoid:defaultSpawn` on `/Room` names the one used when none is asked for |
+
+Every part but the spawn points is optional. The colliding set carries the collision API: the pieces when the room has them, else the boxes, as in a scene ([Collision from the scan](#in-a-scene-1)). Paths to other files are relative to the room file. The splat is a payload, so reading the room never reads the splat's Gaussians.
+
+### Placement and pose
+
+`Room.load(path, spawn=None, *, files=True)` loads the room at the spawn point `spawn` (default: the room's default). The boxes, pieces and crane are placed as the separate files are: the spawn point goes to the world origin and everything moves by its `-spawn`, with no rotation. The robot starts at the origin turned to the spawn point's yaw. A spawn point inside a box or piece is refused, in every front end. Its pose is the session's start pose unless one is asked for: `--pose` (or `robot_scene_cfg(pose=...)`) wins over the spawn point's, which wins over the profile's `poses.start`.
+
+`Room.load` also refuses a file that is not a room, a room that is not in metres with z up, an unknown spawn point, and, with `files`, a scan or splat file whose digest is not the one the room records. Without `files` the scan's and splat's files are neither read nor checked; the physics front ends (`serve`, `bench`, training) load a room this way, and the front ends that read those files (the RTX sensors, the viewers) check them.
+
+### Writing one
+
+`humanoid-sim room-usd OUT.usda` writes a room from its separate files, all in the room's frame: `--boxes`, `--collision`, `--scan-mesh`, `--scan-texture`, `--scan-floor-texture`, `--splat` (written by `splat-usd` without `--spawn`: a splat placed with a spawn point is refused), `--lights`, `--gantry`, one `--spawn-point NAME X Y YAW POSE` per spawn point (m and rad), and `--default-spawn` (default: the first). It reads the room back at every spawn point and prints its description. `write_room` does the same in code.
+
+For Controls' hangar, with its spawn point on open floor (`HANGAR_SPAWN`) and the one under the gantry:
+
+```bash
+H=<controls>/ros2_ws/src/sim/ethrc_sim/environments/hangar
+humanoid-sim splat-usd $H/hangar_splat.ply outputs/rooms/hangar_splat.usdc --half --parts examples/hangar_crane_parts.json
+humanoid-sim room-usd outputs/rooms/hangar.usda --boxes $H/hangar_proxy.npz --collision hangar_hulls.npz \
+  --scan-mesh $H/hangar_visual.obj --scan-texture $H/hangar_visual.png --scan-floor-texture $H/hangar_floor.png \
+  --splat outputs/rooms/hangar_splat.usdc --gantry examples/hangar_gantry.json \
+  --spawn-point open_floor -4.42 3.48 0 standing --spawn-point under_gantry -7.24 -2.85 0 standing
+```
+
+`hangar_hulls.npz` is a fit of `spikes/hangar_collision/decompose.py` ([Fitting the pieces to a scan](#fitting-the-pieces-to-a-scan)); without `--collision` the boxes collide. The room refers to Controls' files where they are: humanoid-sim does not copy them.
+
+### In the front ends
+
+| Front end | How |
+|---|---|
+| Training | `robot_scene_cfg(n, usd, room=Room.load(path, spawn, files=False))`, in place of `scene` and `collision`: the same rules (no terrain, `env_spacing` 0), every env's robot at the spawn point turned to its yaw (`init_state.rot`) |
+| `SimCore` | `SimCore(usd, ..., scene=room.boxes, collision=room.hulls)`; the caller writes the base's yaw |
+| Runtime | `humanoid-sim serve ... --room PATH [--spawn-at NAME]`, in place of `--scene`, `--collision`, `--spawn`, `--scan-*` and `--gantry`. The descriptor's `room` names the file, its digest, the spawn point and the room's files ([runtime.md](runtime.md#descriptor)); `scene`, `collision` and `gantry` are filled as with the separate options. Sessions and `RESET` to a named pose start at the spawn point's yaw |
+| Benchmarks | `humanoid-sim bench ... --room PATH [--spawn-at NAME]` |
+| RTX sensors | `SessionCfg(room=path, spawn=name)`, in place of `scene`, `collision`, `spawn_m`, `scan_mesh`, `splat` and `lights`; `render-runtime` and `render-trajectory` take the host's room ([rtx-sensors.md](rtx-sensors.md#on-a-running-runtime-render-runtime)) |
+| Viewers | `view-runtime` draws the host's boxes and scan from the descriptor's `scene`, as without a room |
+| `examples/scene_stand.py` | `--room PATH [--spawn-at NAME]` |
 
 ## Moving and free objects
 

@@ -48,6 +48,7 @@ import numpy as np
 
 PRIM_PATH = "/Splat/Gaussians"
 MATERIAL_PATH = "/Splat/Looks/ParticleFieldEmissive"
+SPAWN_KEY = "humanoid:spawn_m"  # /Splat's custom data: the PLY point placed at the origin
 EXTENT_SIGMAS = 3.0  # a Gaussian's footprint for its bounds: three standard deviations
 _PLY_TYPES = {"float": "<f4", "float32": "<f4", "double": "<f8", "float64": "<f8", "uchar": "u1", "uint8": "u1",
               "int": "<i4", "int32": "<i4", "uint": "<u4", "uint32": "<u4", "short": "<i2", "ushort": "<u2"}
@@ -199,12 +200,12 @@ def split(splat: Splat, parts: dict[str, list[dict]]) -> tuple[Splat, dict[str, 
 
 
 def write_usd(splat: Splat, out: str | Path, *, half: bool = False, source: str | None = None,
-              parts: dict[str, Splat] | None = None) -> Path:
-    """Write ``splat`` (already placed) to a new USD layer at ``out`` (``.usd``, ``.usdc`` or ``.usda``), its
-    default prim ``/Splat`` holding the Gaussians at :data:`PRIM_PATH` and each of ``parts`` at
-    ``/Splat/<part>/Gaussians`` under an Xform with a zero translation. ``source`` is recorded in the layer's
-    documentation."""
-    from pxr import Sdf, Usd, UsdGeom, UsdShade
+              parts: dict[str, Splat] | None = None, spawn_m: tuple[float, float] = (0.0, 0.0)) -> Path:
+    """Write ``splat`` (already placed with ``spawn_m``, recorded as :data:`SPAWN_KEY` in ``/Splat``'s custom data)
+    to a new USD layer at ``out`` (``.usd``, ``.usdc`` or ``.usda``), its default prim ``/Splat`` holding the
+    Gaussians at :data:`PRIM_PATH` and each of ``parts`` at ``/Splat/<part>/Gaussians`` under an Xform with a zero
+    translation. ``source`` is recorded in the layer's documentation."""
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +214,7 @@ def write_usd(splat: Splat, out: str | Path, *, half: bool = False, source: str 
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     root = UsdGeom.Xform.Define(stage, "/Splat")
     stage.SetDefaultPrim(root.GetPrim())
+    root.GetPrim().SetCustomDataByKey(SPAWN_KEY, Gf.Vec2d(float(spawn_m[0]), float(spawn_m[1])))
     if source:
         stage.GetRootLayer().documentation = source
 
@@ -229,6 +231,23 @@ def write_usd(splat: Splat, out: str | Path, *, half: bool = False, source: str 
         _write_gaussians(stage, f"/Splat/{name}/Gaussians", part, half, material)
     stage.GetRootLayer().Save()
     return out
+
+
+def written_spawn(usd: str | Path) -> tuple[float, float] | None:
+    """The spawn point a splat file written by :func:`write_usd` is placed with; None for one written before it
+    recorded it. Reads the layer's ``/Splat`` spec only, not the Gaussians."""
+    from pxr import Sdf
+
+    layer = Sdf.Layer.FindOrOpen(str(usd))
+    if layer is None:
+        raise ValueError(f"{usd}: not a USD layer")
+    spec = layer.GetPrimAtPath("/Splat")
+    if spec is None:
+        raise ValueError(f"{usd}: no /Splat prim; write it with `humanoid-sim splat-usd`")
+    spawn = dict(spec.customData)
+    for key in SPAWN_KEY.split(":"):  # a custom data key with ':' is a path into nested dictionaries
+        spawn = spawn.get(key) if isinstance(spawn, dict) else None
+    return None if spawn is None else (float(spawn[0]), float(spawn[1]))
 
 
 def _write_gaussians(stage, path: str, splat: Splat, half: bool, material) -> None:
@@ -274,7 +293,7 @@ def convert(ply: str | Path, out: str | Path, *, spawn_m: tuple[float, float] = 
     splat = placed(room, spawn_m, sh_degree)
     cut = {name: placed(part, spawn_m, sh_degree) for name, part in cut.items()}
     cropped = f", cropped to {Path(crop_boxes).name}" if crop_boxes is not None else ""
-    path = write_usd(splat, out, half=half, parts=cut,
+    path = write_usd(splat, out, half=half, parts=cut, spawn_m=spawn_m,
                      source=f"{ply.name} sha256 {h.hexdigest()}, spawn {list(spawn_m)}, degree {splat.sh_degree}{cropped}")
     lo, hi = extent(splat)
     return {"usd": str(path), "ply": str(ply), "ply_sha256": h.hexdigest(), "ply_gaussians": total,

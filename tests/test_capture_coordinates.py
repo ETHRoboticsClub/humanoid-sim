@@ -20,7 +20,13 @@ from humanoid_sim.replay.replay import DriveCommands, initial_joint_state, repla
 def fixture(tmp_path):
     desc = Description.load()
     plant = PlantCore(desc, list(desc.joints), 4, PlantCfg(dtype=torch.float64))
-    source = dict(desc.table["standing_reference"], model_revision="synthetic historical model")
+    # The capture names its own unit; its model is not the description's, so it needs the artifact.
+    source = {
+        "robot_id": "capture-robot",
+        "unit_uuid": "capture-unit",
+        "model_revision": "synthetic historical model",
+        "calibration_revision": desc.calibration_revision,
+    }
     doc = {
         "schema": SCHEMA,
         "source_identity": source,
@@ -141,6 +147,32 @@ def test_reject_incompatible_or_incomplete_artifacts(fixture, change, error):
         doc["provenance"] = {}
     with pytest.raises(ValueError, match=error):
         CaptureCoordinates.from_document(doc, desc)
+
+
+def _identified(desc, **changes):
+    identity = {
+        "robot_id": "another-robot",
+        "unit_uuid": "another-unit",
+        "model_revision": desc.model_revision,
+        "calibration_revision": desc.calibration_revision,
+    }
+    return SimpleNamespace(manifest={"identity": {**identity, **changes}})
+
+
+def test_a_capture_of_the_descriptions_model_and_calibration_needs_no_artifact_whatever_its_unit():
+    desc = Description.load()
+    assert validate_capture_coordinates(_identified(desc), desc) == {
+        "output_frame": "description native (no translation)",
+        "identified": True,
+    }
+
+
+@pytest.mark.parametrize("key", ["model_revision", "calibration_revision"])
+@pytest.mark.parametrize("value", ["another", ""])
+def test_a_capture_of_another_model_or_calibration_needs_an_explicit_artifact(key, value):
+    desc = Description.load()
+    with pytest.raises(ValueError, match="explicit capture coordinate artifact"):
+        validate_capture_coordinates(_identified(desc, **{key: value}), desc)
 
 
 @pytest.mark.parametrize("source", ["drive", "command"])

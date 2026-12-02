@@ -219,12 +219,15 @@ def hide_from_all_rays(stage, prim_path: str) -> None:
     UsdGeom.Imageable(prim).MakeInvisible()
 
 
-def splat_entity(usd_path: str, prim_path: str = SPLAT_PRIM):
-    """A room's Gaussian splat (``humanoid-sim splat-usd``), already placed in the world frame."""
+def splat_entity(usd_path: str, prim_path: str = SPLAT_PRIM,
+                 translation: tuple[float, float, float] = (0.0, 0.0, 0.0)):
+    """A room's Gaussian splat (``humanoid-sim splat-usd``), moved by ``translation`` into the world frame (none for
+    a splat written placed)."""
     import isaaclab.sim as sim_utils
     from isaaclab.assets import AssetBaseCfg
 
-    return AssetBaseCfg(prim_path=prim_path, spawn=sim_utils.UsdFileCfg(usd_path=str(usd_path)))
+    return AssetBaseCfg(prim_path=prim_path, spawn=sim_utils.UsdFileCfg(usd_path=str(usd_path)),
+                        init_state=AssetBaseCfg.InitialStateCfg(pos=tuple(float(v) for v in translation)))
 
 
 def dome_light_args(intensity: float = DOME_INTENSITY, temperature_k: float | None = None) -> dict:

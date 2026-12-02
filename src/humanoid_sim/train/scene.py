@@ -38,6 +38,7 @@ without it.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from humanoid_sim.model.asset import check_asset_robot, load_profile
@@ -84,13 +85,15 @@ def initial_joint_positions(desc, pose: dict[str, float]) -> dict[str, float]:
 
 def robot_scene_cfg(num_envs: int, usd: Path, *, robot: str = "ethrc_v1", env_spacing: float | None = None,
                     terrain=None, ground_friction: float | None = None, imu: bool = True, contacts: bool = True,
-                    self_collision: bool | None = None, pose: str = "home", scene: StaticBoxes | None = None,
+                    self_collision: bool | None = None, pose: str | None = None, scene: StaticBoxes | None = None,
                     objects: WorldObjects | None = None, physics_overrides: dict | None = None,
-                    collision: StaticHulls | None = None):
+                    collision: StaticHulls | None = None, room=None):
     """Scene config with the robot, its sensors and the ground (or ``terrain``, an Isaac Lab
-    ``TerrainImporterCfg``), the robot on its feet in ``pose`` (see :data:`POSES`), ``scene``'s static boxes, a
-    room's convex ``collision`` pieces (the boxes then do not collide) and ``objects`` (moving and free bodies, none
-    by default).
+    ``TerrainImporterCfg``), the robot on its feet in ``pose`` (see :data:`POSES`; ``"home"`` by default), ``scene``'s
+    static boxes, a room's convex ``collision`` pieces (the boxes then do not collide) and ``objects`` (moving and
+    free bodies, none by default). A ``room`` (:class:`~humanoid_sim.world.room.Room`) gives the boxes and pieces in
+    place of ``scene`` and ``collision``, and its spawn point the robot's heading and, unless ``pose`` is given, its
+    pose.
     With robot friction randomized, pass ``ground_friction=0``: the solver takes the larger friction of the two
     shapes in contact; the boxes and pieces take the ground's friction. ``env_spacing`` defaults to 2.5 m, and to 0
     with a ``scene`` or ``collision``, which allow no other and no ``terrain``."""
@@ -100,12 +103,19 @@ def robot_scene_cfg(num_envs: int, usd: Path, *, robot: str = "ethrc_v1", env_sp
     from humanoid_sim.physics.isaaclab import articulation_cfg, compliance_gains, ground_cfg
 
     check_asset_robot(usd, robot)
-    room = scene is not None or collision is not None
-    if room and terrain is not None:
+    yaw = 0.0
+    if room is not None:
+        if scene is not None or collision is not None:
+            raise ValueError("a room holds the boxes and pieces: no scene or collision with it")
+        scene, collision, yaw = room.boxes, room.hulls, room.spawn.yaw_rad
+        pose = pose or room.spawn.pose
+    pose = pose or "home"
+    in_room = room is not None or scene is not None or collision is not None
+    if in_room and terrain is not None:
         raise ValueError("a scene's boxes stand on the flat ground: no terrain with them")
-    if room and env_spacing not in (None, 0.0):
+    if in_room and env_spacing not in (None, 0.0):
         raise ValueError("a scene's robots start at its spawn point, the world origin: env_spacing 0")
-    env_spacing = (0.0 if room else 2.5) if env_spacing is None else env_spacing
+    env_spacing = (0.0 if in_room else 2.5) if env_spacing is None else env_spacing
     profile = load_profile(robot, physics_overrides=physics_overrides)
     q, height = initial_pose(usd, robot, pose)
     props = plant_joint_properties(robot)
@@ -124,6 +134,8 @@ def robot_scene_cfg(num_envs: int, usd: Path, *, robot: str = "ethrc_v1", env_sp
         self_collision=profile["physics"]["self_collision"] if self_collision is None else self_collision,
         joint_pos=[initial[n] for n in props.names], springs=springs or None)
     cfg.robot.init_state.joint_pos = {f"^{name}$": value for name, value in {**initial, **dict.fromkeys(springs, 0.0)}.items()}
+    if yaw:
+        cfg.robot.init_state.rot = (0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2))  # x y z w
     friction = profile["model"]["ground_friction"] if ground_friction is None else ground_friction
     if terrain is not None:
         cfg.terrain = terrain

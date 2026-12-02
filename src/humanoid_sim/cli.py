@@ -225,8 +225,35 @@ def _revision() -> str:
         return "unknown"
 
 
+ROOM_REPLACES = ("scene", "collision", "spawn", "scan_mesh", "scan_texture", "scan_floor_texture", "gantry", "splat",
+                 "lights")  # the separate room inputs a --room file holds
+
+
+def _room(args, *, files: bool = False):
+    """The room of ``--room`` at its ``--spawn-at`` point (default: the room's), or None. A room replaces the
+    separate room inputs. With ``files`` its scan's and splat's files are checked against their digests."""
+    if getattr(args, "room", None) is None:
+        if getattr(args, "spawn_at", None) is not None:
+            raise SystemExit("--spawn-at names a spawn point of a --room")
+        return None
+    given = [f"--{name.replace('_', '-')}" for name in ROOM_REPLACES if getattr(args, name, None) is not None]
+    if given:
+        raise SystemExit(f"--room holds the room: no {', '.join(given)} with it")
+    cached = getattr(args, "_room_loaded", None)
+    if cached is None or cached[1] != files:
+        from humanoid_sim.world.room import Room
+
+        try:
+            args._room_loaded = Room.load(args.room, args.spawn_at, files=files), files
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+    return args._room_loaded[0]
+
+
 def _scene(args):
-    """The static boxes of ``--scene`` with ``--spawn`` at the world origin, or None."""
+    """The static boxes of ``--scene`` (or of the ``--room``) with ``--spawn`` at the world origin, or None."""
+    if (room := _room(args)) is not None:
+        return room.boxes
     if args.scene is None:
         if args.spawn is not None or getattr(args, "scan_mesh", None) is not None:
             raise SystemExit("--spawn and --scan-* go with a --scene")
@@ -244,7 +271,9 @@ def _scene(args):
 
 
 def _collision(args):
-    """The convex pieces of ``--collision`` with ``--spawn`` at the world origin, or None."""
+    """The convex pieces of ``--collision`` (or of the ``--room``) with ``--spawn`` at the world origin, or None."""
+    if (room := _room(args)) is not None:
+        return room.hulls
     if getattr(args, "collision", None) is None:
         return None
     if args.scene is None and args.spawn is None:
@@ -261,6 +290,12 @@ def _add_scene_args(parser) -> None:
                         "(an .npz as world/hulls.py describes); the --scene boxes then stay for rays and drawing only")
     parser.add_argument("--spawn", nargs=2, type=float, default=None, metavar=("X", "Y"),
                         help="the scene point (m) the robot starts at, placed at the world origin (default 0 0)")
+    parser.add_argument("--room", default=None, help="a whole room in one USD file (world/room.py, `room-usd`): its "
+                        "collision, scan, splat, lights, gantry and named spawn points, in place of the separate "
+                        "room options")
+    parser.add_argument("--spawn-at", default=None, metavar="NAME",
+                        help="the --room's spawn point to start at (default: the room's default); it gives the yaw and "
+                             "the pose, which --pose overrides")
 
 
 def _terrain(args):
@@ -292,7 +327,9 @@ def _objects(args):
 
 
 def _gantry(args):
-    """The crane of ``--gantry``, placed with ``--spawn`` like the scene, or None."""
+    """The crane of ``--gantry`` (or of the ``--room``), placed with ``--spawn`` like the scene, or None."""
+    if (room := _room(args)) is not None:
+        return room.gantry
     if args.gantry is None:
         return None
     from humanoid_sim.world.trolley import GantryRig
@@ -309,7 +346,7 @@ def cmd_serve(args) -> int:
     host = retry_kernel_build(lambda: RuntimeHost(
         args.segment, usd, device=args.device, robot=args.robot, solver=args.solver,
         support=args.support, pose=args.pose, scene=scene, gantry=gantry, terrain=terrain, objects=objects,
-        collision=_collision(args),
+        collision=_collision(args), room=_room(args),
         client_timeout_ns=int(args.client_timeout_ms * 1_000_000), seed=args.seed,
         sim_revision=_revision(),
         truth_every=args.truth_every or (1 if args.trajectory else 5), trajectory=args.trajectory,
@@ -378,7 +415,9 @@ def cmd_render_trajectory(args) -> int:
     from humanoid_sim.runtime.trajectory import read_header
     from humanoid_sim.sensors.session import SessionCfg
 
+    _room(args, files=True)  # checks a --room before Kit starts
     cfg = SessionCfg(robot=read_header(args.trajectory)["robot"], sensors=args.sensors, scene=args.scene,
+                     room=args.room, spawn=args.spawn_at,
                      spawn_m=tuple(args.spawn or (0.0, 0.0)), splat=args.splat, splat_intensity=args.splat_intensity,
                      scan_mesh=args.scan_mesh, lights=args.lights, cameras=not args.no_cameras,
                      lidar=not args.no_lidar, camera_effects=args.camera_effects, **_camera_delivery(args),
@@ -399,8 +438,41 @@ def cmd_export_truth(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for frame in args.frames:
-        write_tum(frame_poses(traj, desc.urdf_path, frame), out / f"{frame}.tum")
+        write_tum(frame_poses(traj, desc.urdf_path, frame, welded=desc.unactuated_joints), out / f"{frame}.tum")
     print(json.dumps({"frames": args.frames, "out": str(out), "records": len(traj.records)}))
+    return 0
+
+
+def cmd_room_usd(args) -> int:
+    from humanoid_sim.sensors.lights import Lighting
+    from humanoid_sim.world.boxes import StaticBoxes
+    from humanoid_sim.world.hulls import StaticHulls
+    from humanoid_sim.world.room import Room, SpawnPoint, write_room
+    from humanoid_sim.world.scan import ScanFiles
+    from humanoid_sim.world.trolley import GantryRig
+
+    if (args.scan_mesh is None) != (args.scan_texture is None) or (
+            args.scan_floor_texture is not None and args.scan_mesh is None):
+        raise SystemExit("--scan-mesh and --scan-texture go together, and --scan-floor-texture with them")
+    spawns = []
+    for name, x, y, yaw, pose in args.spawn_point:
+        try:
+            spawns.append(SpawnPoint(name, (float(x), float(y)), float(yaw), pose))
+        except ValueError as e:
+            raise SystemExit(f"--spawn-point {name}: {e}") from None
+    scan = None if args.scan_mesh is None else ScanFiles.of(args.scan_mesh, args.scan_texture, args.scan_floor_texture)
+    try:
+        out = write_room(args.out, spawns, default_spawn=args.default_spawn,
+                         boxes=None if args.boxes is None else StaticBoxes.load(args.boxes),
+                         hulls=None if args.collision is None else StaticHulls.load(args.collision), scan=scan,
+                         splat=args.splat, lighting=None if args.lights is None else Lighting.load(args.lights),
+                         gantry=None if args.gantry is None else GantryRig.load(args.gantry))
+        room = Room.load(out)  # read back: every spawn point clear of the collision
+        for name in room.spawns:
+            Room.load(out, name, files=False)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    print(json.dumps(room.describe(), indent=1))
     return 0
 
 
@@ -632,6 +704,26 @@ def main(argv: list[str] | None = None) -> int:
                     "(default: all the PLY has; 0 keeps each Gaussian's base colour only)")
     sp.add_argument("--half", action="store_true", help="store the coefficients as half floats")
     sp.set_defaults(func=cmd_splat_usd)
+
+    ro = sub.add_parser("room-usd", help="write a whole room as one USD file (world/room.py) from its separate files, "
+                        "all in the room's (the scan's) frame, for --room")
+    ro.add_argument("out", help="the room file to write (.usda)")
+    ro.add_argument("--spawn-point", nargs=5, action="append", required=True,
+                    metavar=("NAME", "X", "Y", "YAW", "POSE"),
+                    help="a point the robot can start at (m, rad, in the room's frame) and its pose (home or "
+                         "standing); repeat for more")
+    ro.add_argument("--default-spawn", default=None, metavar="NAME", help="the spawn point used when none is named "
+                    "(default: the first)")
+    ro.add_argument("--boxes", default=None, help="static boxes (.npz, world/boxes.py)")
+    ro.add_argument("--collision", default=None, help="convex collision pieces (.npz, world/hulls.py); the boxes then "
+                    "stay for rays and drawing only")
+    ro.add_argument("--scan-mesh", default=None, help="the room's textured scan (OBJ)")
+    ro.add_argument("--scan-texture", default=None, help="the scan's texture (PNG)")
+    ro.add_argument("--scan-floor-texture", default=None, help="the scan's floor seen from above (PNG)")
+    ro.add_argument("--splat", default=None, help="the room's splat, written by `splat-usd` without --spawn")
+    ro.add_argument("--lights", default=None, help="the room's lighting (JSON, sensors/lights.py)")
+    ro.add_argument("--gantry", default=None, help="the gantry crane (JSON, world/trolley.py's GantryRig)")
+    ro.set_defaults(func=cmd_room_usd)
 
     args = p.parse_args(argv)
     if args.command is None:

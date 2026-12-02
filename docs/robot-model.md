@@ -382,6 +382,8 @@ q_mirror = m.mirror_joints(q)                # knee_flexion_r 0.1 rad off standi
 | `poses.start` | `start_pose`, `RuntimeHost` | The pose every runtime session starts in: `home` (the default) or `standing`. `serve --pose` overrides it. |
 | `model.ground_friction` | `SimCore`, `robot_scene_cfg` | Friction of the flat ground (1.0) unless the caller overrides it or passes a terrain. See [world.md](world.md). |
 | `devices.encoders.<family>.counts_per_revolution` | `DriveReporting` | Output encoder resolution in counts per revolution: the integer units the drive reports position in. The training plant quantizes measured feedback with it; in the runtime, Controls' fake drive does that. |
+| `devices.encoders.<family>.motor_encoder_pulses`, `.gear_reduction` | `motor_increments_per_revolution`, `DriveReporting` | Optional, both or neither: the motor encoder's pulses per motor revolution (EPOS4 0x3010:01) and the gear as `[numerator, denominator]` (0x3003). The reported velocity (0x34CA) is whole `4 · pulses · numerator / denominator` increments per joint revolution per controller sample. Neither: Controls' fake drive's HEJ90 figures, 20480 and `[4761, 169]`. |
+| `devices.feedback_noise.<family>.torque_nm` | `DriveReporting.for_drives` | The applied torque's measured noise (sigma, Nm). The only key: a leftover `velocity_dither_counts` (0x606C's dither) raises. |
 | `physics.period_ns` | `SimCore`, `RobotPlant`, `robot_sim_cfg` | Physics step: 1000000 ns for native V1, 4000000 ns for G1. `replay --period-ms` sets it for replays. |
 | `physics.solver` | `solver_settings` | The Newton solver that steps the robot: `mjwarp` (the default) or `kamino` (beta). The global option `--solver` and `robot_sim_cfg(solver=...)` override it; the solver needs its own block below. |
 | `physics.self_collision` | `SimCore`, `robot_scene_cfg` | Self-collision on the spawned articulation. |
@@ -448,7 +450,7 @@ A measured value reaches the simulation through humanoid-urdf. Find where the fa
 | Joint Coulomb friction or viscous damping | `actuators.yaml` `joints.<joint>.friction` / `damping`, with `damping_friction_source` | Solver friction and passive damping at spawn |
 | Back-driving torque of a disabled drive | `actuators.yaml` `families.<family>.backdrive_torque` | Friction of a disabled drive's joint |
 | Rotor inertia | `joints.<joint>.armature` (ankles: `armature_joint`) | Solver armature |
-| A joint's zero or the standing pose | `joints.<joint>.standing_offset_rad` and `standing_reference`; edited by hand in `actuators.yaml` with its source (never move URDF joint origins for this) | Standing pose, simulated travel, ankle gains and effort limits, mirror center |
+| A joint's zero or the standing pose | `joints.<joint>.standing_offset_rad`, and `calibration_revision` for the joint-zero calibration in force; edited by hand in `actuators.yaml` with its source (never move URDF joint origins for this) | Standing pose, simulated travel, ankle gains and effort limits, mirror center |
 | The CAD (a new export) | Hardware delivers it to humanoid-urdf as `URDF := f(CAD)`, already at the calibration pose (see humanoid-urdf's `README.md`) | Geometry, masses, the home pose and its spawn height |
 | Joint travel or a mechanical stop | `joints.<joint>.position_limit` (standing-relative) or `mechanical_stop_calibration_rad` (URDF radians) | Joint range in the USD |
 | Drive gains, peak torque, torque-speed curve | `baseline_position_gains`, `effort`, `families.<family>.torque_speed` | Solver PD, effort limits, torque envelope |

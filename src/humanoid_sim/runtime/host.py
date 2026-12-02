@@ -65,10 +65,10 @@ IMU sample times (``sample_ns``, ``stamp_ns``) are plant time; the feedback regi
 ``written_mono_ns`` map them to the host clock.
 
 The feedback is what the robot's master reads, not the plant's exact state: each drive's reading is reported as
-the drive reports it (whole encoder counts, velocity dither and torque noise), held between the master's samples
-(3.0 to 7.5 ms apart) and published 2.24 ms after a sample, as in training (:class:`_MeasuredFeedback`). Each
-demand's arrival is moved by the profile's measured command jitter. A RESET keeps the IMU's bias; a session's start
-draws it.
+the drive reports it (whole encoder counts, the motor encoder's velocity, torque noise), held between the master's
+samples (3.0 to 7.5 ms apart) and published 2.24 ms after a sample, as in training (:class:`_MeasuredFeedback`).
+Each demand's arrival is moved by the profile's measured command jitter. A RESET keeps the IMU's bias; a session's
+start draws it.
 """
 
 from __future__ import annotations
@@ -93,6 +93,7 @@ from humanoid_sim.world.boxes import StaticBoxes
 from humanoid_sim.world.harness import resolve_harness
 from humanoid_sim.world.hulls import StaticHulls
 from humanoid_sim.world.objects import WorldObjects
+from humanoid_sim.world.room import Room
 from humanoid_sim.world.supports import GRAVITY_M_S2, NONE, _quat_rotate, level_under
 from humanoid_sim.world.terrain_io import Terrain, as_terrain, rest_base_height
 from humanoid_sim.world.trolley import GantryRig
@@ -118,7 +119,8 @@ FIDELITY_GAPS = [
     "command path's uniform jitter (devices.command_path.jitter_ns); not measured per family",
     "drive feedback is the plant's drive-frame state after each physics step with the applied and demanded torque of "
     "that step; where the profile has the measurements (devices.encoders, devices.feedback_*; the V1 has them, the "
-    "G1 does not) it is reported in whole encoder counts with velocity dither and torque noise, held between "
+    "G1 does not) it is reported in whole encoder counts, velocity in whole motor-encoder increments per sample "
+    "(0x34CA; its noise unmeasured, none added) and torque with noise, held between "
     "samples (3.0-7.5 ms apart, drawn independently: no lag-1 correlation) and published 2.24 ms after a sample "
     "(its median, no spread). No position offset; the position's one-count jitter is left to Controls' fake drive",
 ]
@@ -201,8 +203,8 @@ def _queue_capacity(max_delay_ns: int, bus_period_ns: int, period_ns: int) -> in
 
 class _MeasuredFeedback:
     """The drive feedback as the master reads it, from the plant's exact drive-frame state: reported by the drive
-    (:class:`~humanoid_sim.devices.reporting.DriveReporting`: whole encoder counts, the measured velocity dither and
-    torque noise) and held between the master's samples, each visible after the publish delay
+    (:class:`~humanoid_sim.devices.reporting.DriveReporting`: whole encoder counts, the motor encoder's velocity, the
+    measured torque noise) and held between the master's samples, each visible after the publish delay
     (:class:`~humanoid_sim.devices.sampling.FeedbackSampler`). They are the training plant's models on the same
     profile measurements; the position's one-count jitter stays with Controls' fake drive, which adds its own to
     what it is given (counts it receives are whole counts, which it rounds to themselves). A robot whose profile has
@@ -256,7 +258,7 @@ class _MeasuredFeedback:
 
     def __call__(self, t_ns: int, fb: DriveFeedback) -> DriveFeedback:
         """What the master reads at plant time ``t_ns`` of the plant's ``fb`` ``[1, D]`` (a repeated call at the same
-        time returns the same sample, with its dither and noise drawn again)."""
+        time returns the same sample, with its noise drawn again)."""
         if not self.active:
             return fb
         if self.graph is None:
@@ -392,7 +394,8 @@ class RuntimeHost:
                  seed: int = 0, sim_revision: str = "unknown", truth_every: int = 5, compile: bool = True,
                  scene: StaticBoxes | None = None, gantry: GantryRig | None = None,
                  objects: WorldObjects | None = None, trajectory: str | Path | None = None, extra_rig: str | None = None,
-                 terrain: Terrain | object | None = None, collision: StaticHulls | None = None):
+                 terrain: Terrain | object | None = None, collision: StaticHulls | None = None,
+                 room: Room | None = None):
         from humanoid_sim.devices.models import drive_models
         from humanoid_sim.model.asset import asset_meta, load_profile
         from humanoid_sim.model.description import Description
@@ -401,6 +404,10 @@ class RuntimeHost:
 
         if support not in ("suspended", "free"):
             raise ValueError(f"support {support!r}: start suspended or free (hang a gantry by command)")
+        # A room gives the scene, collision and crane (placed at its spawn point), and the spawn's yaw and pose.
+        if room is not None and (scene is not room.boxes or collision is not room.hulls or gantry is not room.gantry):
+            raise ValueError("with a room, the scene, collision and gantry are the room's")
+        self.room = room
         self._support_cfg = load_profile(robot)["support"]
         # The ropes' attachment: the description's gantry attachment links, else the profile's harness.
         self._harness = resolve_harness(Description.load(robot), self._support_cfg["harness"])
@@ -417,9 +424,10 @@ class RuntimeHost:
             raise ValueError(f"spawn point {colliders.spawn_m} is inside a {shape} of {colliders.file}: the robot "
                              "starts there")
         terrain = as_terrain(terrain)
-        if terrain is not None and (scene is not None or collision is not None or gantry is not None):
+        if terrain is not None and (scene is not None or collision is not None or gantry is not None or
+                                    room is not None):
             raise ValueError("a terrain replaces the flat ground that a scene's boxes and a gantry crane stand on: "
-                             "no scene, collision or gantry with it")
+                             "no room, scene, collision or gantry with it")
         self.scene = scene
         self.collision = collision
         self.terrain = terrain
@@ -432,7 +440,8 @@ class RuntimeHost:
         if bus_period_ns is None:  # the robot's bus cycle: the description's, else the profile's default
             bus_period_ns = Description.load(robot).control_period_ns() or int(profile["runtime"]["bus_period_ns"])
         self._jitter_ns = command_jitter_ns(profile)  # each demand's arrival is moved by a uniform draw in ±this
-        self.start_pose = pose or start_pose(profile)
+        # The session's pose: the one asked for, else the room's spawn point's, else the profile's.
+        self.start_pose = pose or (room.spawn.pose if room is not None else None) or start_pose(profile)
         # The named poses for RESET {"pose": ...}: joint positions (description order) and the upright base height
         # at which the soles touch the ground. Every session starts in start_pose.
         self._poses = {name: initial_pose(usd, robot, name) for name in POSES}
@@ -452,6 +461,7 @@ class RuntimeHost:
         # Where sessions start: the origin of the terrain's first tile, else the world origin. A named pose is put
         # down on the ground there; the robot's collision shapes in each pose are kept to find that height anywhere.
         self._spawn = (0.0, 0.0) if self.ground is None else tuple(float(v) for v in self.sim.env_origins[0, :2])
+        self._spawn_yaw = 0.0 if room is None else room.spawn.yaw_rad  # the robot faces the room's spawn heading
         self._pose_shapes = {} if self.ground is None else self._terrain_pose_shapes(usd, robot)
         self.rig = gantry
         self.trolley = None if gantry is None else self.sim.gantry.mount(gantry)
@@ -500,7 +510,7 @@ class RuntimeHost:
             trajectory, robot=robot, description_digest=self.desc.digest, joints=self.joints,
             period_ns=self.period_ns, base_frame=self.robot.body_names[0],
             scene=self._segment_args["descriptor"].get("scene"), gantry=self._segment_args["descriptor"].get("gantry"),
-            terrain=self._segment_args["descriptor"].get("terrain"))
+            terrain=self._segment_args["descriptor"].get("terrain"), room=self._segment_args["descriptor"].get("room"))
         self.imu_log = None
         self.extra_imu_logs: dict[str, ImuWriter] = {}
         if self.trajectory is not None:
@@ -622,6 +632,7 @@ class RuntimeHost:
             "terrain": self._terrain_descriptor(),
             "objects": None if not self.objects else self.objects.describe(),
             "gantry": None if self.rig is None else self.rig.describe(),
+            "room": None if self.room is None else self.room.describe(),
         }
 
     def _terrain_descriptor(self) -> dict | None:
@@ -712,15 +723,18 @@ class RuntimeHost:
         return p
 
     def _named_pose(self, name: str, lift_m: float | None = None, *, xy: tuple[float, float] | None = None,
-                    yaw: float = 0.0) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """The pose upright at the spawn (or at ``xy`` turned ``yaw``), its soles ``lift_m`` above the ground (the
-        session's lift by default). On a terrain the base is as high as the ground under the robot's shapes asks."""
+                    yaw: float | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """The pose upright at the spawn, turned to the spawn's yaw (or at ``xy`` turned ``yaw``), its soles
+        ``lift_m`` above the ground (the session's lift by default). On a terrain the base is as high as the ground
+        under the robot's shapes asks."""
         from humanoid_sim.model.poses import STANDING_CLEARANCE_M
 
         q_desc, height = self._poses[name]
         names = list(self.desc.joints)
         q = torch.tensor([[float(q_desc[names.index(n)]) for n in self.joints]], device=self.device)
         x, y = self._spawn if xy is None else xy
+        if yaw is None:
+            yaw = self._spawn_yaw if xy is None else 0.0
         if self.ground is not None:
             height = rest_base_height(self.ground, *self._pose_shapes[name], (x, y), yaw)
         z = height + STANDING_CLEARANCE_M + (self._lift_m() if lift_m is None else lift_m)
