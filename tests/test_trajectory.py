@@ -115,7 +115,7 @@ def test_every_rig_frame_has_a_ground_truth_pose_on_the_real_description(robot, 
     traj = Trajectory.load(path)
     rig = rigs.load(robot, desc, "g1-cameras" if robot.startswith("g1") else None)
     for sensor in rig.sensors.values():
-        poses = frame_poses(traj, desc.urdf_path, sensor.frame)
+        poses = frame_poses(traj, desc.urdf_path, sensor.frame, welded=desc.unactuated_joints)
         assert poses["position_m"].shape == (3, 3) and np.isfinite(poses["position_m"]).all()
     out = tmp_path / "gt.tum"
     write_tum(poses, out)

@@ -55,7 +55,7 @@ def test_positions_are_whole_encoder_counts_within_half_a_count():
     assert worst <= 0.5 + 2e-3  # a one-count jitter on top would reach 1.5
 
 
-def test_a_drive_at_rest_reads_the_measured_torque_noise_and_velocity_dither():
+def test_a_drive_at_rest_reads_the_measured_torque_noise_and_zero_velocity():
     m, desc, profile, drives = _measured(seed=1)
     seen, velocity, torque, last = 0, [], [], None
     for i in range(12_000):
@@ -73,8 +73,7 @@ def test_a_drive_at_rest_reads_the_measured_torque_noise_and_velocity_dither():
         family = desc.drives[drive].family
         sigma = profile["devices"]["feedback_noise"][family]["torque_nm"]
         assert torque[:, k].std().item() == pytest.approx(sigma, rel=0.1), drive
-        if family == "HEJ90-48-140":
-            assert (velocity[:, k] != 0).double().mean().item() == pytest.approx(0.334, abs=0.03), drive
+    assert not velocity.any()  # 0x34CA: no velocity noise is measured, so none is added
 
 
 def test_the_reading_is_as_old_as_the_masters_sample_plus_the_publish_delay():
