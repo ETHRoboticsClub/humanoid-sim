@@ -140,6 +140,10 @@ services:
     pull_policy: missing
   sonic-teleop:
     pull_policy: missing
+  decoupled-inference-bridge:
+    pull_policy: missing
+  identification:
+    pull_policy: missing
 volumes:
   sonic-engines:
   sonic-gpu:
