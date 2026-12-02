@@ -24,6 +24,7 @@ run: |
   humanoid-sim build-asset --ankle-compliance
   humanoid-sim build-asset --joint-give 'hip_flexion_.*' 'hip_abduction_.*' 'knee_flexion_.*'
   humanoid-sim build-asset --load-tilt 'knee_flexion_.*'
+  humanoid-sim build-asset --joint-give 'hip_flexion_.*' 'hip_abduction_.*'  # the tilt asset's control: no tilt
   mkdir -p outputs/native-usd
   # One pytest process per file: Isaac Lab keeps one simulation per process, and a test that fails while building one
   # would leave it to every later test of the same process.

@@ -522,7 +522,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--load-tilt", nargs="+", metavar="JOINT",
                    help="the variant with a tilt behind each named leg joint that the leg's vertical load sets: joint "
                         "names or regexes over the leg's 1:1 drive joints (physics.load_tilt gives the joint's "
-                        "gains and the nominal angle; the plant's load_tilt_* knobs the per-env values)")
+                        "gains and the nominal angle; the plant's load_tilt_* knobs the per-env values); a named joint "
+                        "has no joint give (one compliance per joint), and the build says which it dropped")
     b.set_defaults(func=cmd_build_asset)
 
     r = sub.add_parser("replay")

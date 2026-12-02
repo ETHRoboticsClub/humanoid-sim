@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 import torch
 
-from humanoid_sim.model.asset import asset_dir, build_asset, load_profile, tilt_springs
+from humanoid_sim.model.asset import asset_dir, build_asset, default_give, load_profile, tilt_springs
 from humanoid_sim.model.description import Description
 from humanoid_sim.randomization import ParamSpec, Randomizer
 from humanoid_sim.transmissions import compliance
 
-# Test inputs: the joints a check tilts, by pattern (the knee, whose link is the shank), and one it also gives.
+# Test inputs: the joints a check tilts, by pattern (the knee, whose link is the shank).
 TILT = ("knee_flexion_.*",)
 
 
@@ -98,7 +98,7 @@ def test_the_rigid_asset_is_untouched_and_the_variant_adds_one_tilt_per_joint(de
     # Its own asset, neither the give's nor the same joints' give.
     assert asset_dir(desc, profile, tmp_path, joint_give=names) not in (variant.parent, rigid.parent)
     assert asset_dir(desc, profile, tmp_path, joint_give=names, load_tilt=names) not in (
-        variant.parent, rigid.parent, asset_dir(desc, profile, tmp_path, joint_give=names))
+        rigid.parent, asset_dir(desc, profile, tmp_path, joint_give=names))
 
     rigid_stage = Usd.Stage.Open(str(rigid))
     assert not [p for p in rigid_stage.Traverse() if p.GetName().endswith(compliance.TILT_SUFFIX)]
@@ -149,25 +149,82 @@ def test_the_rigid_asset_is_untouched_and_the_variant_adds_one_tilt_per_joint(de
     assert closures == {n for n, j in desc.usd_model.joints.items() if j.GetExcludeFromArticulationAttr().Get()}
 
 
-def test_a_joint_can_carry_give_and_tilt_in_series(desc, profile, names, tmp_path):
+def _prims(path):
+    """``(stage, {prim name: prim})`` of the USD at ``path`` (the stage must outlive the prims)."""
+    from pxr import Usd
+
+    stage = Usd.Stage.Open(str(path))
+    return stage, {p.GetName(): p for p in stage.Traverse()}
+
+
+def test_a_tilted_joint_drops_its_give_and_the_others_keep_theirs(desc, profile, names, tmp_path, capsys):
+    """One compliance per joint: the knee named in --load-tilt has no give, the hips keep theirs, and the build says so
+    and records it."""
     pytest.importorskip("pxr")
-    from pxr import Usd, UsdPhysics
-
-    both = build_asset(desc, profile, tmp_path, joint_give=names, load_tilt=names)
-    stage = Usd.Stage.Open(str(both))
-    prims = {p.GetName(): p for p in stage.Traverse()}
-
-    def ends(name):
-        joint = UsdPhysics.Joint(prims[name])
-        return [[t.name for t in rel.GetTargets()] for rel in (joint.GetBody0Rel(), joint.GetBody1Rel())]
+    hips = compliance.resolve_give(desc, ["hip_flexion_.*"])
+    give = hips + names
+    tilted = build_asset(desc, profile, tmp_path, joint_give=give, load_tilt=names)
+    said = capsys.readouterr().out
+    assert all(n in said for n in names) and "dropped" in said and not any(h in said for h in hips)
+    meta = json.loads((tilted.parent / "asset.json").read_text())
+    assert sorted(meta["joint_give"]["springs"]) == sorted(hips)
+    assert meta["load_tilt"]["replaces_give"] == sorted(names)
+    stage, prims = _prims(tilted)
+    for name in names:
+        assert compliance.give_joint(name) not in prims and compliance.output_body(name) not in prims
+        assert compliance.tilt_joint(name) in prims
+    for hip in hips:
+        assert compliance.give_joint(hip) in prims
+    # The knee is a plain drive joint then: its body is the tilt body, no give body between.
+    from pxr import UsdPhysics
 
     for name in names:
-        parent, link = desc.usd_model.joint_bodies(name)
-        give, tilt = compliance.give_joint(name), compliance.tilt_joint(name)
-        # parent -(drive)- output -(give)- tilt body -(tilt)- link: three joints in series on one axis.
-        assert ends(name) == [[parent], [compliance.output_body(name)]]
-        assert ends(give) == [[compliance.output_body(name)], [compliance.tilt_output_body(name)]]
-        assert ends(tilt) == [[compliance.tilt_output_body(name)], [link]]
+        joint = UsdPhysics.Joint(prims[name])
+        assert [t.name for t in joint.GetBody1Rel().GetTargets()] == [compliance.tilt_output_body(name)]
+    # Naming the give as well as the tilt is the same asset as the tilt with the give of the other joints.
+    assert asset_dir(desc, profile, tmp_path, joint_give=give, load_tilt=names) == tilted.parent
+    assert asset_dir(desc, profile, tmp_path, joint_give=give[::-1], load_tilt=names[::-1]) == tilted.parent
+
+
+def test_the_profile_default_give_loses_only_the_tilted_joints(desc, profile, names, tmp_path, capsys):
+    pytest.importorskip("pxr")
+    default = default_give(desc, profile)
+    assert set(names) <= set(default)  # the V1's profile gives the knees give
+    tilted = build_asset(desc, profile, tmp_path, load_tilt=names)  # joint_give None: the profile's
+    assert "dropped" in capsys.readouterr().out
+    meta = json.loads((tilted.parent / "asset.json").read_text())
+    assert sorted(meta["joint_give"]["springs"]) == sorted(set(default) - set(names))
+    assert tilted.parent == asset_dir(desc, profile, tmp_path, load_tilt=names)
+
+
+def test_a_tilt_off_the_gives_drops_nothing_and_says_nothing(desc, profile, names, tmp_path, capsys):
+    pytest.importorskip("pxr")
+    hips = compliance.resolve_give(desc, ["hip_flexion_.*"])
+    tilted = build_asset(desc, profile, tmp_path, joint_give=hips, load_tilt=names)
+    assert capsys.readouterr().out == ""
+    meta = json.loads((tilted.parent / "asset.json").read_text())
+    assert meta["load_tilt"]["replaces_give"] == [] and sorted(meta["joint_give"]["springs"]) == sorted(hips)
+
+
+def test_assets_without_tilt_keep_their_key_and_bytes(desc, profile, names, tmp_path, capsys):
+    """Rigid and give assets are what they were: no tilt block in the record, the metadata or the stage, and naming a
+    tilt that drops nothing changes only the tilt."""
+    pytest.importorskip("pxr")
+    from humanoid_sim.model.usd import asset_key
+
+    for give in ((), names, default_give(desc, profile)):
+        plain = asset_key(desc, profile, joint_give=give)
+        assert plain == asset_key(desc, profile, joint_give=give, load_tilt=())
+        built = build_asset(desc, profile, tmp_path, joint_give=give)
+        assert built.parent.name == plain
+        meta = json.loads((built.parent / "asset.json").read_text())
+        assert "load_tilt" not in meta and bool(meta.get("joint_give")) == bool(give)
+        assert not [n for n in _prims(built)[1] if n.endswith(compliance.TILT_SUFFIX)]
+        again = build_asset(desc, profile, tmp_path / "again", joint_give=give)  # the same bytes, built twice
+        assert again.read_bytes() == built.read_bytes()
+    assert capsys.readouterr().out == ""
+    # A tilt on joints with no give is keyed as it was (the give's own record is unchanged).
+    assert asset_key(desc, profile, joint_give=(), load_tilt=names) != asset_key(desc, profile, joint_give=())
 
 
 def test_tilt_gains_come_from_the_profile_and_are_required(tmp_path, names):

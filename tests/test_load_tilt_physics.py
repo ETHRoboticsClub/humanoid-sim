@@ -48,6 +48,15 @@ def _names():
     return resolve_tilt(Description.load("ethrc_v1"), load_profile("ethrc_v1"), TILT)
 
 
+def _rigid_give(names):
+    """The joint give of the asset without tilt that the check compares with: the profile's, without the tilted joints
+    (a joint with tilt has no give), so that the asset with tilt differs from it by the tilt alone."""
+    from humanoid_sim.model.asset import default_give, load_profile
+    from humanoid_sim.model.description import Description
+
+    return tuple(n for n in default_give(Description.load("ethrc_v1"), load_profile("ethrc_v1")) if n not in names)
+
+
 def _link_angle(desc, robot, names):
     """Each joint's link angle ``[E, T]`` from the bodies' poses: the parent's rotation turned by the angle about the
     joint's axis is the link's."""
@@ -70,7 +79,7 @@ def _link_angle(desc, robot, names):
 
 def _run(solver, *, tilt: bool, specs=(), overrides=None, extra=EXTRA, steps=STEPS, shake_hz: float | None = None,
          lift_m: float = 0.0, window=WINDOW):
-    """Stand the robot (``tilt``: the asset with load tilt on its knees, else the rigid one), load its base and step.
+    """Stand the robot (``tilt``: the asset with load tilt on its knees, else the same without it), load its base and step.
     Returns the averages over the last ``window`` steps and the extremes over the run; the simulation is closed
     (one Isaac Lab simulation per process at a time). ``extra``: one base load per env, multiples of the weight."""
     import isaaclab.sim as sim_utils
@@ -84,7 +93,7 @@ def _run(solver, *, tilt: bool, specs=(), overrides=None, extra=EXTRA, steps=STE
     names = _names()
     envs, device = len(extra), "cuda:0"
     overrides = {} if overrides is None else overrides
-    usd = built_usd("ethrc_v1", load_tilt=names if tilt else ())
+    usd = built_usd("ethrc_v1", load_tilt=names) if tilt else built_usd("ethrc_v1", joint_give=_rigid_give(names))
     sim = sim_utils.SimulationContext(robot_sim_cfg("ethrc_v1", device=device, solver=solver,
                                                     physics_overrides=overrides))
     try:

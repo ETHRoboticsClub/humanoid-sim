@@ -263,6 +263,9 @@ def convex_hull(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def asset_key(desc, profile: dict, *, base_joints: bool = False, ankle_compliance: bool = False,
               joint_give: tuple[str, ...] = (), load_tilt: tuple[str, ...] = ()) -> str:
+    """The asset's key. A joint named in both ``joint_give`` and ``load_tilt`` has the tilt only
+    (:func:`one_compliance_per_joint`), which the key records."""
+    joint_give, dropped = one_compliance_per_joint(joint_give, load_tilt)
     record = {"schema": "humanoid-sim-native-usd/v7", "source": desc.usd_model.digest(),
               "description": desc.digest, "base_joints": base_joints,
               "actuators": hashlib.sha256(desc.actuators_path.read_bytes()).hexdigest(), "model": profile["model"],
@@ -273,6 +276,8 @@ def asset_key(desc, profile: dict, *, base_joints: bool = False, ankle_complianc
         record["joint_give"] = {"schema": GIVE_SCHEMA, "joints": sorted(joint_give)}
     if load_tilt:  # likewise
         record["load_tilt"] = {"schema": TILT_SCHEMA, "joints": sorted(load_tilt)}
+        if dropped:  # the give the tilt replaced, recorded in the asset as well
+            record["load_tilt"]["replaces_give"] = sorted(dropped)
     return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -298,10 +303,14 @@ def build_asset(desc, profile: dict, out_root: Path, *, force=False, base_joints
     prune = profile["model"].get("prune_contained_hulls", False)
     if not isinstance(prune, bool):
         raise ValueError("prune_contained_hulls must be a boolean")
-    joint_give = _checked_give(desc, joint_give)
     load_tilt = _checked_tilt(desc, profile, load_tilt)
-    key = asset_key(desc, profile, base_joints=base_joints, ankle_compliance=ankle_compliance, joint_give=joint_give,
-                    load_tilt=load_tilt)
+    joint_give = _checked_give(desc, joint_give)
+    joint_give, dropped_give = one_compliance_per_joint(joint_give, load_tilt)
+    if dropped_give:
+        print(f"load tilt: {', '.join(dropped_give)} carry the tilt, so their joint give is dropped "
+              "(one compliance per joint); the other joints keep theirs", flush=True)
+    key = asset_key(desc, profile, base_joints=base_joints, ankle_compliance=ankle_compliance,
+                    joint_give=joint_give + dropped_give, load_tilt=load_tilt)
     out = Path(out_root) / desc.robot / key
     meta_path = out / "asset.json"
     path = out / "robot.usda"
@@ -363,6 +372,8 @@ def build_asset(desc, profile: dict, out_root: Path, *, force=False, base_joints
     springs = _author_crank_springs(desc, source, stage, mapped) if ankle_compliance else None
     give = _author_joint_give(desc, source, stage, mapped, joint_give) if joint_give else None
     tilt = _author_load_tilt(desc, source, stage, mapped, load_tilt) if load_tilt else None
+    if tilt is not None:
+        tilt["replaces_give"] = sorted(dropped_give)
 
     sole_cfg = profile["model"].get("sole")
     soles = source.sole_geometry(sole_cfg) if sole_cfg else []
@@ -583,6 +594,15 @@ def _checked_give(desc, joint_give) -> tuple[str, ...]:
     return names
 
 
+def one_compliance_per_joint(joint_give: tuple[str, ...],
+                             load_tilt: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(give, dropped)``: ``joint_give`` without the joints ``load_tilt`` names, and those it dropped. A joint carries
+    at most one compliance: a give and a tilt in series on one joint cannot be told apart from the encoders, and the
+    sag would count twice."""
+    dropped = tuple(n for n in joint_give if n in load_tilt)
+    return tuple(n for n in joint_give if n not in load_tilt), dropped
+
+
 def _author_joint_give(desc, source, stage, mapped, names: tuple[str, ...]) -> dict:
     """Split each named drive joint into the drive's joint and the give. The joint keeps its name, limits, frames and
     parent but turns a new output body (``<joint>_output``, a sibling of the link at the link's pose, mass on the axis);
@@ -594,19 +614,17 @@ def _author_joint_give(desc, source, stage, mapped, names: tuple[str, ...]) -> d
 
     out = {"schema": GIVE_SCHEMA, "springs": {}, "outputs": {}, "adjacent_bodies": {}}
     for name in names:
-        _split_joint(source, stage, mapped, name, upstream=name, body=output_body(name), hinge=give_joint(name),
-                     what="joint give")
+        _split_joint(source, stage, mapped, name, body=output_body(name), hinge=give_joint(name), what="joint give")
         out["springs"][name] = give_joint(name)
         out["outputs"][name] = output_body(name)
         out["adjacent_bodies"][name] = list(source.joint_bodies(name))
     return out
 
 
-def _split_joint(source, stage, mapped, name: str, *, upstream: str, body: str, hinge: str, what: str) -> None:
-    """Put a new light body ``body`` and a coaxial revolute joint ``hinge`` between the joint ``upstream`` of joint
-    ``name``'s chain and ``name``'s link: ``upstream``'s second body becomes the new body (a sibling of the link, at its
-    pose, mass on the axis), and ``hinge`` joins that body to the link on ``name``'s axis and frames. ``upstream`` is
-    ``name`` itself, or a hinge already behind it (joint give, when the same joint also tilts)."""
+def _split_joint(source, stage, mapped, name: str, *, body: str, hinge: str, what: str) -> None:
+    """Put a new light body ``body`` and a coaxial revolute joint ``hinge`` between joint ``name`` and its link:
+    ``name``'s second body becomes the new body (a sibling of the link, at its pose, mass on the axis), and ``hinge``
+    joins that body to the link on ``name``'s axis and frames."""
     from pxr import Gf, UsdGeom, UsdPhysics
 
     joint = source.joints[name]
@@ -625,9 +643,7 @@ def _split_joint(source, stage, mapped, name: str, *, upstream: str, body: str, 
     mass.CreateDiagonalInertiaAttr(Gf.Vec3f(OUTPUT_INERTIA_KG_M2))
     mass.CreateCenterOfMassAttr(Gf.Vec3f(*joint.GetLocalPos1Attr().Get()))
     mass.CreatePrincipalAxesAttr(Gf.Quatf(1))
-    front = stage.GetPrimAtPath(mapped(joint.GetPrim()).GetParentPath().AppendChild(upstream)) \
-        if upstream != name else stage.GetPrimAtPath(mapped(joint.GetPrim()))
-    UsdPhysics.RevoluteJoint(front).GetBody1Rel().SetTargets([target])
+    UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(mapped(joint.GetPrim()))).GetBody1Rel().SetTargets([target])
     new = UsdPhysics.RevoluteJoint.Define(stage, mapped(joint.GetPrim()).GetParentPath().AppendChild(hinge))
     new.CreateBody0Rel().SetTargets([target])
     new.CreateBody1Rel().SetTargets([mapped(link_prim)])
@@ -658,15 +674,13 @@ def _checked_tilt(desc, profile: dict, load_tilt) -> tuple[str, ...]:
 
 def _author_load_tilt(desc, source, stage, mapped, names: tuple[str, ...]) -> dict:
     """Behind each named drive joint, a body and a coaxial revolute joint ``<joint>_tilt`` to the link
-    (:func:`_split_joint`), after the joint's give if it has one. The tilt joint's PD and target are the plant's
-    (:mod:`humanoid_sim.transmissions.compliance`). Returns the asset metadata."""
-    from humanoid_sim.transmissions.compliance import give_joint, tilt_joint, tilt_output_body
+    (:func:`_split_joint`); a joint with tilt has no give (:func:`one_compliance_per_joint`). The tilt joint's PD and
+    target are the plant's (:mod:`humanoid_sim.transmissions.compliance`). Returns the asset metadata."""
+    from humanoid_sim.transmissions.compliance import tilt_joint, tilt_output_body
 
     out = {"schema": TILT_SCHEMA, "springs": {}, "outputs": {}, "adjacent_bodies": {}}
     for name in names:
-        given = stage.GetPrimAtPath(mapped(source.joints[name].GetPrim()).GetParentPath().AppendChild(give_joint(name)))
-        _split_joint(source, stage, mapped, name, upstream=give_joint(name) if given else name,
-                     body=tilt_output_body(name), hinge=tilt_joint(name), what="load tilt")
+        _split_joint(source, stage, mapped, name, body=tilt_output_body(name), hinge=tilt_joint(name), what="load tilt")
         out["springs"][name] = tilt_joint(name)
         out["outputs"][name] = tilt_output_body(name)
         out["adjacent_bodies"][name] = list(source.joint_bodies(name))

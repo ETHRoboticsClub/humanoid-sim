@@ -79,8 +79,9 @@ ankle), sits ``θ`` past the pose the encoders imply, and ``F`` the sole's verti
 encoders read the drive side: the measured joint positions stay the drive's, ``Truth.load_tilt_rad`` is the tilt. ``θ_max``
 (``load_tilt_angle``, signed, in the joint's own coordinates, 0 turns it off) and ``F_sat`` (``load_tilt_saturation_load``)
 are per env and joint knobs (selector ``tilt_joints``); the PD's stiffness and damping are solver choices
-(``physics.load_tilt``), stiff enough that a drive torque through the joint moves the tilt only by ``τ / k``. A joint can
-carry both give and tilt: the drive, the give and the tilt are three joints in series on one axis.
+(``physics.load_tilt``), stiff enough that a drive torque through the joint moves the tilt only by ``τ / k``. A joint carries
+at most one compliance: a joint named in ``--load-tilt`` has no joint give (the other joints keep theirs), since a give
+and a tilt in series cannot be told apart from the encoders and would count the sag twice.
 """
 
 from __future__ import annotations

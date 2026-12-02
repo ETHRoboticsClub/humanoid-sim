@@ -85,16 +85,17 @@ def asset_dir(desc: Description, profile: dict, out_root: Path, *, base_joints: 
     """Directory of the asset for this description and profile (exists only once built). ``ankle_compliance``: the
     native USD variant with crank springs; ``joint_give``: with a give behind each named drive joint
     (:mod:`humanoid_sim.transmissions.compliance`); None (the default) gives the profile's ``model.joint_give``, an
-    empty tuple none; ``load_tilt``: with a load-driven tilt behind each."""
+    empty tuple none; ``load_tilt``: with a load-driven tilt behind each, which replaces that joint's give (one
+    compliance per joint)."""
     joint_give = _give(desc, profile, joint_give)
     if profile["model"].get("usd"):
         from humanoid_sim.model.usd import _checked_give, _checked_tilt
         from humanoid_sim.model.usd import asset_key as usd_key
 
+        load_tilt = _checked_tilt(desc, profile, load_tilt)
         return Path(out_root) / desc.robot / usd_key(desc, profile, base_joints=base_joints,
                                                      ankle_compliance=ankle_compliance,
-                                                     joint_give=_checked_give(desc, joint_give),
-                                                     load_tilt=_checked_tilt(desc, profile, load_tilt))
+                                                     joint_give=_checked_give(desc, joint_give), load_tilt=load_tilt)
     _no_compliance(ankle_compliance, joint_give, load_tilt)
     prepared = PreparedUrdf(desc, profile).build(base_joints=base_joints)
     return Path(out_root) / desc.robot / asset_key(desc, profile, prepared)
