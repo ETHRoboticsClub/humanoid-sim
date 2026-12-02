@@ -109,6 +109,9 @@ def _bin_env(tmp_path: Path, sky_stdout: str) -> dict[str, str]:
     (controls / "containers/compose.py").touch()
     (controls / "compose.yaml").touch()
     env["CONTROLS_DIR"] = str(controls)
+    token = tmp_path / "hf-token"
+    token.write_text("hf_test\n")
+    env["HF_TOKEN_FILE"] = str(token)
     return env
 
 
