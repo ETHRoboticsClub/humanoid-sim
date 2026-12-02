@@ -430,7 +430,7 @@ The full table is `PARAMS` in `src/humanoid_sim/randomization/spec.py`. E is the
 | `encoder_offset` | device | `[E, 22]` | rad | 0 | The drive's position reading minus the true position |
 | `imu_gyro_bias` | device | `[E, 3]` | rad/s | 0 | Gyro bias, sensor frame |
 | `imu_accel_bias` | device | `[E, 3]` | m/s² | 0 | Accelerometer bias, sensor frame |
-| `imu_misalignment` | device | `[E, 3]` | rad | the profile's `devices.imu_mount` (1.0° pitch, 0.5° roll on the V1), else 0 | Rotation of the sensor in its mount, as a rotation vector in chip axes |
+| `imu_misalignment` | device | `[E, 3]` | rad | the profile's `devices.imu_mount` if it has one (the V1's has none), else 0 | Rotation of the sensor in its mount, as a rotation vector in chip axes |
 | `imu_latency` | device | `[E, 1]` | s | the profile's `devices.imu_path` (2.1 ms on the V1), else 0 | From an IMU sample's measurement to its earliest delivery. A scale needs `imu_path`; the draw must be bounded (not `normal`), and the plant sizes the IMU's pending buffer for its largest value |
 | `imu_drop_probability` | device | `[E, 1]` | probability | the sensor model's `drop_probability` (0 on the V1) | The chance that each IMU sample is lost, read every step. A draw outside [0, 1] raises when it is written, so use a bounded distribution or `set`; `drop_mode` stays the model's. Needs the IMU |
 
