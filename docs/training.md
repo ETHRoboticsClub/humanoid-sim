@@ -421,6 +421,8 @@ The full table is `PARAMS` in `src/humanoid_sim/randomization/spec.py`. E is the
 | `ankle_spring_play` | device | `[E, C]` | rad | the profile's `physics.ankle_compliance.play_rad`, else none | The same for each crank spring of an asset built with ankle compliance; not negative |
 | `ankle_pitch_play` | device | `[E, A]` | rad | the profile's `physics.ankle_compliance.pitch_play_rad`, else none | Half width of the play in the foot's pitch, per ankle (selector `ankles`, A = 2); not negative; excludes `ankle_spring_play` ([drives.md](drives.md#lash-and-the-drives-closing-on-the-link)) |
 | `ankle_pitch_stiffness`, `ankle_roll_stiffness` | device | `[E, A]` | N m/rad | the profile's `physics.ankle_compliance.pitch_stiffness_nm_per_rad`, `roll_stiffness_nm_per_rad` (required) | The foot's pitch stiffness beyond the play and its roll stiffness, per ankle; positive; at most what the crank springs give |
+| `load_tilt_angle` | device | `[E, T]` | rad | the profile's `physics.load_tilt.angle_rad` (0: off) | The angle at which a leg joint's link tilts past what its encoder implies under load, per joint of an asset built with `--load-tilt` (selector `tilt_joints`), signed, in the joint's own coordinates ([drives.md](drives.md#load-tilt)) |
+| `load_tilt_saturation_load` | device | `[E, T]` | N | the profile's `physics.load_tilt.saturation_load_n` | The vertical load on the leg's sole at which that tilt saturates, per joint; positive |
 | `drive_stiffness` | device | `[E, 22]` | ratio | 1 | Realized P gain over the demanded one |
 | `drive_damping` | device | `[E, 22]` | ratio | 1 | Realized D gain over the demanded one |
 | `torque_limit` | device | `[E, 22]` | ratio | 1 | Scale on the torque-speed envelope and the torque cap |

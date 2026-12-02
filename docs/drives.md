@@ -354,6 +354,33 @@ With `physics.link_feedback: {joint_give: true, ankle_compliance: false}` the cr
 
 `tests/test_joint_lash.py` checks the equations on the CPU (the deadband, the statics, the target, the drive law). `tests/test_joint_lash_physics.py` checks them on Kamino at 5 ms: the statics, a drive that regulates and reports the link, and the stability of the lash at the ends of the fitted ranges under a shaking load.
 
+### Load tilt
+
+Under vertical load the V1's shank tilts relative to what the hip and knee encoders imply, by an amount that grows with the load, levels off, and changes from one session to the next with the leg's mechanical state. A torque-loaded joint spring does not reproduce it: nothing about it follows a torque on the joint. The asset variant built with `humanoid-sim build-asset --load-tilt JOINT...` (joint names or regexes over the joints a drive moves one to one on a leg's chain: the V1's hips and knees, matched in full) adds a tilt to the named joints. For the shank, name the knee: the knee's link is the shank with the ankle linkage on it, so the tilt carries the shank, the crank drives and the foot together, and the ankle drives' readings, taken on the shank, are unchanged, as on the robot. A thigh tilt is the hip flexion joint's.
+
+It is the construction of the joint give, with a different law. The joint keeps its name, parent, frames, axis and stops and is still the drive's joint, but turns a light body (`<joint>_tilt_output`, 10 g on the axis, a sibling of the link at the link's pose). A coaxial revolute joint, `<joint>_tilt`, joins that body to the link. A joint carries at most one compliance: a joint named in `--load-tilt` has no joint give, whatever the profile's `model.joint_give` or `--joint-give` say (the other joints keep theirs, and `physics.joint_give` is unchanged). The build prints which gives it dropped and records them in `asset.json` (`load_tilt.replaces_give`) and in the asset's key. A give and a tilt in series on one joint cannot be told apart from the encoder data and would count the sag twice; they also make an interface of three light bodies, which the solver does not hold at 5 ms. The tilt joint is a stiff joint PD (`physics.load_tilt.stiffness_nm_per_rad`, `damping_nm_s_per_rad`; solver choices, not robot values) whose target the plant sets every physics step to
+
+`θ = θ_max * min(1, F / F_sat)`
+
+with `F` the vertical (world z) contact force on the sole of the leg the joint is on, from the contact sensor at the step start, and zero for no load. The link sits `θ` past the pose the encoders imply, in the joint's own coordinates (`θ_max` is signed: positive turns the link about the joint's positive axis, and the two legs' joints mirror, so the sign is chosen per leg). The drive's torque passes through the tilt joint, which would give by `τ / k` (about 0.3 deg for 50 N m at the default stiffness); the plant adds the drive's applied torque from the step before, over the joint's stiffness, to the target, so that the tilt is the law and a leg with no tilt angle stays as rigid as the asset without tilt, up to a step of lag in the drive's torque.
+
+The damping is chosen against the inertia behind the tilt joint (the shank and foot), not the interface body's: at 20 N m s/rad the tilt rang about 6 percent past a step of its target (the sole touching down in an 8 Hz shake), at 5 about 70 percent, at 40 (the default) 0.1 percent; 60 and more lose accuracy again because RK4 does not resolve the damping at 1 ms, and 320 diverges.
+
+The drive's encoder reads the drive side, so the drive feedback, `RobotPlant.measured()` and `Truth.joint_pos` stay the encoders'. `Truth.load_tilt_rad` (in `RobotPlant.tilt_joints` order) is the tilt joint's angle; the link's angle is `joint_pos + load_tilt_rad` (a joint with tilt has no give). Without tilt it is `None`. The contact sensor must be in the scene (`robot_scene_cfg(contacts=True)`, the default). The tilt is the plant's: a `SimCore` (replays and the runtime) refuses an asset with tilt rather than hold it at zero.
+
+| Knob | Where | Unit |
+|---|---|---|
+| `physics.load_tilt.angle_rad` | profile or `physics_overrides`; a number for every joint or a mapping by joint name; the nominal `θ_max`; 0 (the default) is no tilt | rad |
+| `physics.load_tilt.saturation_load_n` | the same; the nominal `F_sat`; `null` (the default) refuses to spawn an asset with tilt | N |
+| `physics.load_tilt.stiffness_nm_per_rad`, `damping_nm_s_per_rad` | the PD that holds the tilt joint | N m/rad, N m s/rad |
+| `load_tilt_angle`, `load_tilt_saturation_load` | randomization specs, per env and joint (selector `tilt_joints`), device kind: redrawn at each reset, no solver write; the load must be positive | rad, N |
+
+The tilt is part of a loop through the contact: the load sets the tilt and the tilt moves the load. A robot holding the home pose at the baseline gains stands with the same angle on both legs at 3 deg of either sign, and topples with a large left-right difference in angle (one sole on its edge), so the ranges a policy trains against should be chosen with its stand in view.
+
+The range for `θ_max` (a few degrees for the V1's shank, from the measured leg-chain against the phones) and for `F_sat` is humanoid-learning's choice; none is set here, and the defaults are off. An asset without tilt ignores the block. A different set of joints is a different asset, and an asset without tilt keeps its key and bytes. Contacts and self-collision are untouched: the pair of bodies the joint kept apart before (parent and link) stays excluded from contact, as with give.
+
+The physics tests (`tests/test_load_tilt_physics.py`) check on both solvers, with a standing V1 loaded by a known extra force on its base: the tilt equals the law at the sole's load (saturated and linear regimes, per-env `θ_max` and `F_sat`), the link's angle from the bodies' poses is the reading plus the tilt, an asset with tilt at zero angle stands as the rigid asset does (same contact forces and pose within the solver's run to run noise), an unloaded leg does not tilt, the tilt stays bounded and the solver finite under a shaking load, and the knobs are checked. `tests/test_load_tilt.py` covers the law, the asset variant, the gains and the knobs without physics.
+
 ### The crank stops
 
 Each crank's `position_limit` in `actuators.yaml` becomes the corresponding USD revolute joint's physical limits. The semantic hinge bounds remain the axis hull computed by the description's ankle model. Both MJWarp and Kamino receive the explicit crank stops and closed mechanism.
