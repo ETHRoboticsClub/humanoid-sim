@@ -64,17 +64,19 @@ def quat_matrix_xyzw(q):
 
 
 def torso_mount(joint: str) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """The fixed ``joint``'s origin in the G1's URDF: position (m) and rpy (rad) in torso_link, its parent."""
+    """The pose of ``joint``'s child link in torso_link: position (m) and rpy (rad), composed through fixed joints and
+    the ones the asset welds at zero (the G1's head seat)."""
     from humanoid_sim.model.description import Description
+    from humanoid_sim.sensors.geometry import Mount
 
-    urdf = Description.load(G1).urdf_path
-    found = [j for j in ET.parse(urdf).getroot().findall("joint") if j.get("name") == joint]
-    assert len(found) == 1, f"{urdf.name}: {len(found)} joints named {joint}"
-    j = found[0]
-    assert (j.get("type"), j.find("parent").get("link")) == ("fixed", "torso_link"), f"{joint} is not fixed on the torso"
-    origin = j.find("origin")
-    xyz, rpy_ = (tuple(float(v) for v in origin.get(k, "0 0 0").split()) for k in ("xyz", "rpy"))
-    return xyz, rpy_
+    desc = Description.load(G1)
+    found = [j for j in ET.parse(desc.urdf_path).getroot().findall("joint") if j.get("name") == joint]
+    assert len(found) == 1, f"{desc.urdf_path.name}: {len(found)} joints named {joint}"
+    child = found[0].find("child").get("link")
+    mount = Mount.from_urdf(desc.urdf_path, child, kept_links={"torso_link"}, welded=desc.unactuated_joints)
+    assert mount.link == "torso_link", f"{joint} is not rigid on the torso"
+    R = mount.R
+    return mount.translation_m, (math.atan2(R[2, 1], R[2, 2]), math.asin(-R[2, 0]), math.atan2(R[1, 0], R[0, 0]))
 
 
 def device_pose(torso, mount):

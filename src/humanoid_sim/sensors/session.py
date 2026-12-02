@@ -26,6 +26,7 @@ rendered frame, at its exposure.
 
 from __future__ import annotations
 
+import dataclasses
 import heapq
 import itertools
 import json
@@ -53,7 +54,12 @@ LOG = logging.getLogger(__name__)
 class SessionCfg:
     robot: str = "g1_29dof_with_hand_rev_1_0"
     sensors: str | None = None  # an extra rig (rigs.EXTRAS) whose sensors join the robot's
+    # a whole room (USD, world/room.py) at its spawn point ``spawn`` (default: the room's): its boxes, pieces, scan
+    # mesh, splat and lights, in place of scene, collision, spawn_m, scan_mesh, splat and lights
+    room: str | None = None
+    spawn: str | None = None
     scene: str | None = None  # static boxes (.npz)
+    collision: str | None = None  # the room's convex collision pieces (.npz, world/hulls.py): collided, never seen
     spawn_m: tuple[float, float] = (0.0, 0.0)
     objects: str | None = None  # moving and free bodies (JSON, world/objects.py): drawn by the cameras, seen by the lidar
     splat: str | None = None  # the room's splat as USD
@@ -84,6 +90,31 @@ class SessionCfg:
     physics: bool = True  # False: posed from outside (pose, render_at), never stepped
 
 
+ROOM_FIELDS = ("scene", "collision", "scan_mesh", "splat", "lights")  # what a room gives, besides spawn_m
+
+
+def with_room(cfg: SessionCfg):
+    """``cfg`` with its room's parts in place of the separate ones, and the room (None without one): the room's files
+    checked against their digests, its boxes and pieces from the room file, the spawn point's place. The splat and
+    the lights are for cameras: a session without them leaves them out, as a lidar pass does with separate ones."""
+    if cfg.room is None:
+        if cfg.spawn is not None:
+            raise ValueError("a session's spawn names a spawn point of its room")
+        return cfg, None
+    from humanoid_sim.world.room import Room
+
+    given = [name for name in ROOM_FIELDS if getattr(cfg, name) is not None]
+    if given or tuple(cfg.spawn_m) != (0.0, 0.0):
+        raise ValueError(f"the room {cfg.room} holds the scene: no {', '.join(given) or 'spawn_m'} with it")
+    room = Room.load(cfg.room, cfg.spawn)
+    return dataclasses.replace(
+        cfg, scene=room.file if room.boxes is not None else None,
+        collision=room.file if room.hulls is not None else None, spawn_m=room.spawn_m,
+        scan_mesh=None if room.scan is None else room.scan.mesh,
+        splat=room.splat.file if room.splat is not None and cfg.cameras else None,
+        lights=room.lighting if cfg.cameras else None), room
+
+
 class SensorSession:
     def __init__(self, cfg: SessionCfg):
         from humanoid_sim.devices.demand import DriveDemand
@@ -95,8 +126,10 @@ class SensorSession:
         from humanoid_sim.sensors.lights import ambient_level, as_lighting, dome_nits, lighting_prims
         from humanoid_sim.sim import SimCore
         from humanoid_sim.world.boxes import StaticBoxes
+        from humanoid_sim.world.hulls import StaticHulls
         from humanoid_sim.world.objects import WorldObjects
 
+        cfg, self.room = with_room(cfg)
         self.cfg = cfg
         desc = Description.load(cfg.robot)
         out = asset_dir(desc, load_profile(cfg.robot), Path(cfg.assets))
@@ -139,15 +172,26 @@ class SensorSession:
         if self.dome_nits:
             entities["dome_light"] = rtx.light_entity(self.dome_nits, self.dome_temperature_k)
         if cfg.splat:
-            entities["splat"] = rtx.splat_entity(cfg.splat)
+            # A room's splat is in the room's frame, moved to the spawn point here; a separate one was placed when
+            # written (splat-usd --spawn).
+            shift = (0.0, 0.0, 0.0) if self.room is None else (-cfg.spawn_m[0], -cfg.spawn_m[1], 0.0)
+            entities["splat"] = rtx.splat_entity(cfg.splat, translation=shift)
         self.boxes = StaticBoxes.load(cfg.scene, cfg.spawn_m) if cfg.scene else None
+        self.collision = StaticHulls.load(cfg.collision, cfg.spawn_m) if cfg.collision else None
         pose, height = initial_pose(self.usd, cfg.robot, "home")
         self.sim = SimCore(self.usd, device=cfg.device, robot=cfg.robot, fixed_base=cfg.fixed_base and cfg.physics,
-                           base_height_m=height + STANDING_CLEARANCE_M, scene=self.boxes, entities=entities,
+                           base_height_m=height + STANDING_CLEARANCE_M, scene=self.boxes,
+                           collision=self.collision, entities=entities,
                            objects=WorldObjects.load(cfg.objects) if cfg.objects else None, render_each_step=False)
         self.scan_mesh = cfg.scan_mesh if cfg.scan_mesh and lidars else None  # the lidar's surfaces, when loaded
         # SimCore built the physics model above: what follows changes what rays see, never what collides.
         self.room_rays = self._apply_room_rays(bool(cameras), bool(lidars))
+        if self.collision is not None:  # collision geometry: the scan and the splat are what the sensors see
+            import isaaclab.sim as sim_utils
+
+            from humanoid_sim.world.hulls import STATIC_HULLS_PRIM
+
+            rtx.hide_from_all_rays(sim_utils.get_current_stage(), STATIC_HULLS_PRIM)
         if cfg.splat and cfg.splat_intensity != 1.0:
             import isaaclab.sim as sim_utils
 

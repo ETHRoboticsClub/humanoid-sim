@@ -52,7 +52,7 @@ third_party/humanoid-urdf/ethrc_v1/            profiles/ethrc_v1.yaml
 
 ## Robots
 
-Every directory of the description root that holds an `actuators.yaml` is a robot, named by its directory: `ethrc_v1`, the ETHRC humanoid, and the Unitree G1 as `g1_29dof_rev_1_0` and `g1_29dof_with_hand_rev_1_0` (the variant Controls runs, its hands welded here). `robots()` in `model/description.py` lists them, and the global option `--robot` (or `robot=` in the Python APIs) picks one; `ethrc_v1` is the default. Each robot's modeling choices are in `profiles/<robot>.yaml`, merged over `profiles/defaults.yaml` key by key (see [The profile](#the-profile)).
+Every directory of the description root that holds an `actuators.yaml` is a robot, named by its directory: `ethrc_v1`, the ETHRC humanoid, and the Unitree G1 as `g1_29dof_rev_1_0` and `g1_29dof_with_hand_rev_1_0` (the variant Controls runs, its Dex3-1 fingers driven: see [Unitree hands](#unitree-hands)). `robots()` in `model/description.py` lists them, and the global option `--robot` (or `robot=` in the Python APIs) picks one; `ethrc_v1` is the default. Each robot's modeling choices are in `profiles/<robot>.yaml`, merged over `profiles/defaults.yaml` key by key (see [The profile](#the-profile)).
 
 Nothing in the code names a robot. What differs between them comes from the description or the profile:
 
@@ -106,13 +106,13 @@ The root body `base_link` carries the base frame. With the base upright, z point
 
 ### Joints, drives and families
 
-The description has 22 joints and 22 EtherCAT drives. 18 joints have a one-to-one drive, named by the joint's `device:` field. The four ankle joints (`foot_pitch_l/r`, `foot_roll_l/r`) have `device: null`: each foot is moved by two HEJ 50 drives stacked on the back of the shin, the `upper` and `lower` *crank*. Each crank drive turns a short arm that pushes a rod down to the foot, so the two together set both pitch and roll. The cranks are listed under `drives:` with both joints they move. The linkage geometry (`ankle_model`) feeds the transmission described in [drives.md](drives.md).
+The description has 22 joints and 22 EtherCAT drives. 18 joints have a one-to-one drive, named by the joint's `device:` field. The four ankle joints (`ankle_dorsiflexion_l/r`, `ankle_inversion_l/r`) have `device: null`: each foot is moved by two HEJ 50 drives stacked on the back of the shin, the `upper` and `lower` *crank*. Each crank drive turns a short arm that pushes a rod down to the foot, so the two together set both pitch and roll. The cranks are listed under `drives:` with both joints they move. The linkage geometry (`ankle_model`) feeds the transmission described in [drives.md](drives.md).
 
 `Description.joints` holds, per joint: `region`, `device`, `sign`, `standing_offset_rad`, `armature` (for the ankle hinges, `armature_joint`, the crank inertia reflected into joint space), passive viscous `damping` (Nm s/rad), Coulomb `friction` (Nm, the static friction) and `dynamic_friction` (Nm while sliding: the joint's or its family's optional `dynamic_friction`, else `friction`; it must lie in [0, `friction`]), peak `effort` and `velocity`. `Description.drives` holds every drive: the 18 one-to-one drives in joint order, then the four cranks. Each drive carries its family, peak and nominal effort, no-load velocity, and its baseline position gains from `baseline_position_gains` (the stiffness and damping the drive's own position loop runs with; see [drives.md](drives.md)).
 
 | Family | Drives | Used for |
 |---|---|---|
-| `HEJ90-48-140` | 10 | hip central rotation, waist yaw, and per leg: flexion, abduction, hip yaw, knee |
+| `HEJ90-48-140` | 10 | torso lateral bending, torso axial rotation, and per leg: hip flexion, hip abduction, hip internal rotation, knee flexion |
 | `HEJ70-48-50` | 4 | shoulder flexion and shoulder abduction |
 | `HEJ50-48-30` | 8 | shoulder rotation, elbow flexion, and the four ankle cranks |
 
@@ -132,6 +132,17 @@ for name, j in d.joints.items():
           f"travel [{lo:+.3f}, {hi:+.3f}]")
 EOF
 ```
+
+### Unitree hands
+
+A description can declare Unitree hands in `unitree-hands.yaml` beside its `actuators.yaml` (schema `ethrc-unitree-hands/v1`, Controls' `ethrc_ssot/unitree_hands.py`): per side the hand's model and its motors' joints in HandCmd_ slot order, with the neutral pose and the gains its driver sends every motor. They are not body drives: `actuators.yaml` and LowCmd never carry them. `Description.hands` reads the file (empty without it).
+
+The profile's `model.unitree_hands.mode` decides what the plant does with them:
+
+- `welded` (the default): the hand motors are joints `actuators.yaml` does not list, so `weld_unlisted_joints` welds them at zero, as before.
+- `driven` (the G1 with hands): every hand motor is a joint (region `hand`) and a 1:1 drive of its own, named after its joint, in hand and slot order after the body drives. Its frame is the joint's (sign 1: the driver's q is the URDF angle), its baseline gains are the file's `kp_nm_per_rad` and `kd_nm_s_per_rad` (the solver's constant PD, so the hand driver's own gains realize exactly and up to twice them stay stable), its travel the URDF limits, its torque the URDF `effort` up to the URDF `velocity` and none beyond (`Description.drive_torque_speed`), its family the hand's model (`dex3-1`, the `UnitreeDex3Motor` drive model, timing unmeasured). The description records no finger dynamics, so the profile gives the motors' `armature_kg_m2`, `viscous_damping_nm_s_per_rad` and `friction_nm`; the G1's comment explains its modeled values. A hand motor has no `motor_index`: the runtime segment carries it as a drive, and Controls' plant host puts each hand's relayed HandCmd_ on those drives.
+
+A profile that drives the hands of a description without `unitree-hands.yaml`, or names a hand motor that is also a body drive or no limited revolute joint of the URDF, raises.
 
 ### Identity and hash checks
 
@@ -172,9 +183,9 @@ Each prints the path of the USD. `--force` rebuilds an existing asset in place. 
 
 `PreparedUrdf.build` (`src/humanoid_sim/model/urdf.py`) applies the profile's modeling choices to the selected URDF, in this order. Every number comes from the meshes, the description or the profile.
 
-1. With `model.weld_unlisted_joints: true`, every movable joint without an entry in `actuators.yaml` becomes a fixed joint at its URDF zero. `URDF_6.urdf` already has its 34 hand joints fixed, so nothing is welded; on `URDF_6_orca_hands.urdf` those 34 would be, the same as Controls' `--fixed-orca-hands`. A listed joint missing from the URDF raises.
+1. With `model.weld_unlisted_joints: true`, every movable joint without an entry in `actuators.yaml` becomes a fixed joint at its URDF zero; the motors of driven Unitree hands count as listed ([Unitree hands](#unitree-hands)). `URDF_6.urdf` already has its 34 hand joints fixed, so nothing is welded; on `URDF_6_orca_hands.urdf` those 34 would be, the same as Controls' `--fixed-orca-hands`. A listed joint missing from the URDF raises.
 2. Each of the 22 joints becomes `revolute` (14 of them are `continuous` in the URDF) with the calibration travel as its range, the drive's peak `effort` and its `velocity`.
-3. Each foot gets a sole box. On the body carrying each `foot_roll` joint (profile `model.sole.joints`), the collision mesh with the lowest point, including meshes of links welded to that body, is the foot plate. `fit_sole_plate` fits a thin box to the plate's bottom face: it takes the vertices within 1.5 mm of the lowest point, fits the face normal by SVD, refits with the vertices within `face_depth_m` of the face (at most five rounds, until the set stops changing), and sizes the box from the face's extent along its principal in-plane axis and the axis across it. The box is `box_thickness_m` thick, its bottom face on the plate's bottom face, its x axis along the principal in-plane axis (the sole's long axis, heel to toe) and its z axis pointing up into the plate. The plate mesh's collision is removed and the box (`sole_box_l`, `sole_box_r`) is added. On the current description both boxes are about 250 x 90 x 5 mm. The algorithm is Controls' `build_mjcf.py` `sole_plate`, ported unchanged. A profile with `model.sole.fit: bounds` (the G1's) instead takes the box bounding the collision shapes of the foot body and its welded links, along the body's axes, and leaves the collision geometry as it is: the G1's box bounds its four 5 mm contact spheres, 180 x 70 x 10 mm.
+3. Each foot gets a sole box. On the body carrying each `ankle_inversion` joint (profile `model.sole.joints`), the collision mesh with the lowest point, including meshes of links welded to that body, is the foot plate. `fit_sole_plate` fits a thin box to the plate's bottom face: it takes the vertices within 1.5 mm of the lowest point, fits the face normal by SVD, refits with the vertices within `face_depth_m` of the face (at most five rounds, until the set stops changing), and sizes the box from the face's extent along its principal in-plane axis and the axis across it. The box is `box_thickness_m` thick, its bottom face on the plate's bottom face, its x axis along the principal in-plane axis (the sole's long axis, heel to toe) and its z axis pointing up into the plate. The plate mesh's collision is removed and the box (`sole_box_l`, `sole_box_r`) is added. On the current description both boxes are about 250 x 90 x 5 mm. The algorithm is Controls' `build_mjcf.py` `sole_plate`, ported unchanged. A profile with `model.sole.fit: bounds` (the G1's) instead takes the box bounding the collision shapes of the foot body and its welded links, along the body's axes, and leaves the collision geometry as it is: the G1's box bounds its four 5 mm contact spheres, 180 x 70 x 10 mm.
 4. The physics collides convex shapes, and the URDF converter turns each collision mesh into its convex hull (the smallest convex shape enclosing it). With `model.collision_hulls: per_body`, `merge_body_collisions` first combines every remaining collision mesh of a body and of the links welded to it into one mesh in the body frame, written as `collision/<body>.stl`, so each body gets one hull: 23 hulls plus the two sole boxes. With `per_mesh` each of the 118 remaining meshes becomes its own hull. Against the ground the hull of the union reaches exactly as far as the separate hulls did; between bodies it fills the gaps between parts. Primitive colliders (the sole boxes) are left alone.
 5. With `--base-joints` only, three base joints are added above the root; see [Base joints](#base-joints).
 6. `package://` mesh URIs are resolved to absolute paths for the converter. A mesh from any other package raises.
@@ -184,20 +195,20 @@ A *body* is a link that no fixed joint merges into a parent: the root and the ch
 | Body | Joint above it | Self-collision set |
 |---|---|---|
 | `base_link` (carries the IMU) | none, it is the root | `trunk` |
-| `hej90_hip_abduction_1` | `hip_central_rotation` | `trunk` |
-| `Component171_1` (torso) | `waist_upperbody_yaw` | `trunk` |
-| `leg_flexion_abduction_connector_l_1`, `..._r_1` | `leg_flexion_l`, `leg_flexion_r` | `leg_l`, `leg_r` |
-| `hej90_leg_abduction_l_1`, `..._r_1` | `leg_abduction_l`, `leg_abduction_r` | `leg_l`, `leg_r` |
-| `new_lower_leg_Mirror__1`, `new_lower_leg_1` | `hip_yaw_l`, `hip_yaw_r` | `leg_l`, `leg_r` |
-| `new_upperl_leg_Mirror__1`, `new_upperl_leg_1` | `knee_l`, `knee_r` | `leg_l`, `leg_r` |
-| `universal_joint_cross_l_Mirror__1`, `universal_joint_cross_l_1` | `foot_pitch_l`, `foot_pitch_r` | `leg_l`, `leg_r` |
-| `bottom_universal_joint_l_Mirror__1`, `bottom_universal_joint_l_1` (feet, with the sole boxes) | `foot_roll_l`, `foot_roll_r` | `leg_l`, `leg_r` |
+| `hip_rotation_1` | `torso_axial_rotation` | `trunk` |
+| `hej90_hip_abduction_1` | `torso_lateral_bending` | `trunk` |
+| `leg_flexion_abduction_connector_l_1`, `..._r_1` | `hip_flexion_l`, `hip_flexion_r` | `leg_l`, `leg_r` |
+| `hej90_leg_abduction_l_1`, `..._r_1` | `hip_abduction_l`, `hip_abduction_r` | `leg_l`, `leg_r` |
+| `hej90_knee_l_1`, `hej90_knee_l_Mirror_1` | `hip_internal_rotation_l`, `hip_internal_rotation_r` | `leg_l`, `leg_r` |
+| `universal_joint_connector_l_Mirror_1`, `universal_joint_connector_l_1` | `knee_flexion_l`, `knee_flexion_r` | `leg_l`, `leg_r` |
+| `universal_joint_cross_l_Mirror_1`, `universal_joint_cross_l_1` | `ankle_dorsiflexion_l`, `ankle_dorsiflexion_r` | `leg_l`, `leg_r` |
+| `WB71803_Kugelzapfen_WB71802_C16_ST_1`, `bottom_universal_joint_l_1` (feet, with the sole boxes) | `ankle_inversion_l`, `ankle_inversion_r` | `leg_l`, `leg_r` |
 | `shoulder_connector_l_1`, `..._r_1` | `shoulder_flexion_l`, `shoulder_flexion_r` | `arm_l`, `arm_r` |
 | `shoulder_arm_connector_l_1`, `..._r_1` | `shoulder_abduction_l`, `shoulder_abduction_r` | `arm_l`, `arm_r` |
-| `hej50_arm_rotation_l_1`, `..._r_1` | `shoulder_rotation_l`, `shoulder_rotation_r` | `arm_l`, `arm_r` |
+| `hej50_arm_rotation_l_1`, `..._r_1` | `shoulder_internal_rotation_l`, `shoulder_internal_rotation_r` | `arm_l`, `arm_r` |
 | `connector_elbow_forearm_l_1`, `..._r_1` (forearm and welded hand) | `elbow_flexion_l`, `elbow_flexion_r` | `arm_l`, `arm_r` |
 
-`PreparedUrdf.body_tree()` returns this table for any build.
+(The native V1 asset also holds the ankle crank and rod bodies; this table is the URDF body tree.) `PreparedUrdf.body_tree()` returns this table for any build.
 
 ### Conversion, self-collision and contact excludes
 
@@ -341,9 +352,9 @@ The training scene places the base 1 mm (`STANDING_CLEARANCE_M`) above the pose'
 
 | Joint (pair) | Joint sign |
 |---|---|
-| `hip_central_rotation`, `waist_upperbody_yaw` (map to themselves) | -1 |
-| `leg_flexion`, `hip_yaw` | -1 |
-| `leg_abduction`, `knee`, shoulders, elbows, `foot_pitch`, `foot_roll` | +1 |
+| `torso_lateral_bending`, `torso_axial_rotation` (map to themselves) | -1 |
+| `hip_flexion`, `hip_internal_rotation`, `ankle_inversion` | -1 |
+| `hip_abduction`, `knee_flexion`, shoulders, `elbow_flexion`, `ankle_dorsiflexion` | +1 |
 
 With the current description every drive sign is -1.
 
@@ -357,8 +368,8 @@ from humanoid_sim.model.mirror import mirror_map
 
 m = mirror_map(Description.load())
 q = np.array(m.center)                       # standing pose, description joint order
-q[m.joint_names.index("knee_l")] += 0.1
-q_mirror = m.mirror_joints(q)                # knee_r 0.1 rad off standing, everything else at standing
+q[m.joint_names.index("knee_flexion_l")] += 0.1
+q_mirror = m.mirror_joints(q)                # knee_flexion_r 0.1 rad off standing, everything else at standing
 ```
 
 `mirror_joints`, `mirror_joint_rates` and `mirror_drives` take numpy arrays or torch tensors with the joint or drive axis last. Nothing inside humanoid-sim calls the map; `tests/test_mirror.py` checks it against forward kinematics.
@@ -373,6 +384,7 @@ q_mirror = m.mirror_joints(q)                # knee_r 0.1 rad off standing, ever
 | `robot` | `load_profile` | Must equal the robot id (`--robot`, default `ethrc_v1`). |
 | `model.urdf` | `PreparedUrdf` | URDF variant to build, relative to the robot's ament package. Default: the one `actuators.yaml` names. |
 | `model.weld_unlisted_joints` | `PreparedUrdf.weld_unlisted` | Weld movable joints that `actuators.yaml` does not list. Default `true`. |
+| `model.unitree_hands` | `Description.hand_plant` | `mode: welded` (default) welds the hand motors of `unitree-hands.yaml` with the other unlisted joints; `mode: driven` makes each a 1:1 drive and needs `armature_kg_m2` (positive), `viscous_damping_nm_s_per_rad` and `friction_nm` (non-negative); anything else raises. See [Unitree hands](#unitree-hands). |
 | `model.sole.joints` | `PreparedUrdf.add_sole_boxes` | Side to joint; the joint's child body gets the sole box. |
 | `model.sole.fit` | `PreparedUrdf.add_sole_boxes` | `plate` (default): fit a box to the plate face and collide with it. `bounds`: the box bounding the foot's own collision shapes, for the truth only. |
 | `model.sole.box_thickness_m` | `fit_sole_plate` | Sole box thickness (0.005), `plate` only. |
@@ -384,6 +396,8 @@ q_mirror = m.mirror_joints(q)                # knee_r 0.1 rad off standing, ever
 | `poses.start` | `start_pose`, `RuntimeHost` | The pose every runtime session starts in: `home` (the default) or `standing`. `serve --pose` overrides it. |
 | `model.ground_friction` | `SimCore`, `robot_scene_cfg` | Friction of the flat ground (1.0) unless the caller overrides it or passes a terrain. See [world.md](world.md). |
 | `devices.encoders.<family>.counts_per_revolution` | `DriveReporting` | Output encoder resolution in counts per revolution: the integer units the drive reports position in. The training plant quantizes measured feedback with it; in the runtime, Controls' fake drive does that. |
+| `devices.encoders.<family>.motor_encoder_pulses`, `.gear_reduction` | `motor_increments_per_revolution`, `DriveReporting` | Optional, both or neither: the motor encoder's pulses per motor revolution (EPOS4 0x3010:01) and the gear as `[numerator, denominator]` (0x3003). The reported velocity (0x34CA) is whole `4 · pulses · numerator / denominator` increments per joint revolution per controller sample. Neither: Controls' fake drive's HEJ90 figures, 20480 and `[4761, 169]`. |
+| `devices.feedback_noise.<family>.torque_nm` | `DriveReporting.for_drives` | The applied torque's measured noise (sigma, Nm). The only key: a leftover `velocity_dither_counts` (0x606C's dither) raises. |
 | `physics.period_ns` | `SimCore`, `RobotPlant`, `robot_sim_cfg` | Physics step: 1000000 ns for native V1, 4000000 ns for G1. `replay --period-ms` sets it for replays. |
 | `physics.solver` | `solver_settings` | The Newton solver that steps the robot: `mjwarp` (the default) or `kamino` (beta). The global option `--solver` and `robot_sim_cfg(solver=...)` override it; the solver needs its own block below. |
 | `physics.self_collision` | `SimCore`, `robot_scene_cfg` | Self-collision on the spawned articulation. |
@@ -395,7 +409,7 @@ q_mirror = m.mirror_joints(q)                # knee_r 0.1 rad off standing, ever
 | `physics.mjwarp.heightfield_base_m` | `apply_heightfield_base` | Depth of the solid base under a heightfield's lowest point, 1.0 m (see [world.md](world.md#the-heightfields-base)). |
 | `physics.kamino.integrator` | `solver_cfg` | `euler`, the only one allowed: `moreau` needs Kamino's own collision detector, which is not used here. |
 | `physics.kamino.dynamics_solver`, `.iterations` | `solver_cfg` | `padmm` (default) or `dvi`, and its outer iteration limit. |
-| `physics.kamino.max_contacts_per_world` | `solver_cfg`, `ContactCapacityGuard` | Contact buffer per world (144 for native V1). Training and runtime assert on Kamino's own overflow flag on device after each step and stop if a world dropped a contact. The flag counts only the contacts Kamino keeps: it culls speculative ones (still apart) before it reserves capacity. |
+| `physics.kamino.max_contacts_per_world` | `solver_cfg`, `ContactCapacityGuard` | Contact buffer per world (128 for native V1: the most a fallen V1 kept when measured was 20, but a thrashing early policy overflowed 96; each contact is 3 rows of Kamino's dense operator, which holds worlds x rows^2 under 2^31). Training and runtime assert on Kamino's own overflow flag on device after each step and stop if a world dropped a contact, unless the plant's consumer opts in to flag it (`TrainPlantCfg.flag_contact_overflow`): then `contact_capacity.kamino_contact_overflow()` names, after each physics step, the `[num_envs]` worlds that sit at their capacity while the flag is up (no host sync), the consumer ends those episodes, and the guard still stops on a drop in no world at capacity (`kamino_active_contacts()` gives the per-world counts). The flag counts only the contacts Kamino keeps: it culls speculative ones (still apart) before it reserves capacity. |
 | `physics.mjwarp.loop_closure_solref`, `.loop_closure_solimp` | `apply_loop_closure` | Numerical response time/damping and impedance of joint-synthesized native loop constraints; actuator gains are independent. |
 | `physics.kamino.use_fk_solver` | `solver_cfg` | Native V1 uses `false`: resets supply all crank and ball coordinates, so tree FK preserves that closed state without a regularized kinematics solve. |
 | `physics.kamino.sparse_jacobian`, `.sparse_dynamics` | `solver_cfg` | Sparse storage for the constraint Jacobian and dynamics operator. Native V1 uses a sparse Jacobian and a direct dense operator after fixed-joint collapse, sized for 4096 environments. |
@@ -408,11 +422,15 @@ With a sparse Jacobian and dense dynamics, Kamino assembles `J M⁻¹ Jᵀ` by g
 
 `physics.kamino.tracked_active_clear: true` avoids clearing unused dense Delassus capacity. It tracks the largest active prefix written since the previous clear, including additive builds and regularization, so changing contact counts cannot leave stale entries. The default remains full clearing. Direct callers that write outside the active prefix must call `invalidate_tracked_clear()`; public `zero()` always clears the entire allocation. `tests/test_kamino_tracked_clear.py` checks whole-allocation equality, graph replay and configuration forwarding.
 
+With a sparse Jacobian, a tracked clear and a reset build, the assembly above is replaced by a gathered one that writes each entry of the active prefix once and clears the tail an earlier, larger prefix left, in the same pass. An entry is the sum, over the bodies both rows touch, of the two rows' block products; a mask of bodies per row skips the pairs that touch none, and a row with more than two blocks takes a slower exact scan. Without the tracked clear, or for an additive build, the grouped assembly runs. `tests/test_kamino_gathered_assembly.py` checks it against the grouped assembly and an independent FP64 product over changing dimensions.
+
 `physics.kamino.padmm.algorithm: bilateral_reduced` selects experimental bilateral elimination; the default `full` keeps the original PADMM iteration path and does not import or allocate the reduced workspace. `padmm.reduced_capacity` reserves 32, 64, 96 (default), or 128 constrained rows per world. The bilateral row count comes from the model. This mode requires dense dynamics, a common positive bilateral prefix, homogeneous fixed-penalty configuration, acceleration, graph conditionals, and disabled per-iteration information collection.
 
 `padmm.reduced_ordering` selects `natural` (default) or `rcm`. RCM orders only the common bilateral prefix; constrained rows retain their original order. `padmm.reduced_dynamic_pattern: true` additionally derives per-world block fill from current sparse Jacobian body connectivity on the device each solve; it requires `rcm` and at most 32 factor tiles. Both static and dynamic RCM schedules skip blocks only inside the simulator’s certified fresh-build-to-solve path, with the matrix and layout arrays still owned by that build. Public `PADMMSolver.solve(problem)` calls use dense factor schedules, including after manual matrix writes or additive builds; a detached matrix or layout also selects the dense schedule. Unsupported pattern metadata uses the conservative dense factor schedule. Captured calls restore their own schedule on every replay. These options do not change the default `full` algorithm.
 
-`padmm.reduced_sparse_diagnostics: true` permits structural matrix-load skipping for original-equation diagnostics only inside the simulator's contiguous fresh-build-to-solve path. It defaults to `false`. Direct `PADMMSolver.solve(problem)` calls always use dense diagnostics, including after manual matrix writes or additive builds. The internal path checks the Delassus array aliases, current sparse Jacobian coordinates, body-count bounds and finite positive preconditioning; unsupported worlds use dense loads. Every arithmetic operation and all four metrics remain, and diagnostics still run every solve. Pre-step and mid-step callbacks stay outside the fresh-build-to-solve sequence.
+`padmm.reduced_original_diagnostics: true` computes the original-equation diagnostics of the reduced solve (`original_residuals`) each solve. It defaults to `false`: no solver code reads them, and computing them costs about 12% of a physics step's GPU time at 4096 worlds. Tests that compare them turn it on; the solution does not depend on it (`tests/test_kamino_original_diagnostics.py`).
+
+`padmm.reduced_sparse_diagnostics: true`, which only matters when the original diagnostics are on, permits structural matrix-load skipping for original-equation diagnostics only inside the simulator's contiguous fresh-build-to-solve path. It defaults to `false`. Direct `PADMMSolver.solve(problem)` calls always use dense diagnostics, including after manual matrix writes or additive builds. The internal path checks the Delassus array aliases, current sparse Jacobian coordinates, body-count bounds and finite positive preconditioning; unsupported worlds use dense loads. Every arithmetic operation and all four metrics remain, and diagnostics still run every solve. Pre-step and mid-step callbacks stay outside the fresh-build-to-solve sequence.
 
 `padmm.reduced_lazy_preconditioning: true` avoids writing the full preconditioned matrix before the reduced solve. It defaults to `false` and requires `algorithm: bilateral_reduced`, `reduced_ordering: rcm` and `reduced_dynamic_pattern: true`. The internal factor and every-solve diagnostics read the raw matrix through its captured preconditioner, preserving the original FP32 multiplication order. Generic consumers and full-solver fallback materialize the original operator before use.
 
@@ -446,7 +464,7 @@ A measured value reaches the simulation through humanoid-urdf. Find where the fa
 | Joint Coulomb friction or viscous damping | `actuators.yaml` `joints.<joint>.friction` / `damping`, with `damping_friction_source` | Solver friction and passive damping at spawn |
 | Back-driving torque of a disabled drive | `actuators.yaml` `families.<family>.backdrive_torque` | Friction of a disabled drive's joint |
 | Rotor inertia | `joints.<joint>.armature` (ankles: `armature_joint`) | Solver armature |
-| A joint's zero or the standing pose | `joints.<joint>.standing_offset_rad` and `standing_reference`; edited by hand in `actuators.yaml` with its source (never move URDF joint origins for this) | Standing pose, simulated travel, ankle gains and effort limits, mirror center |
+| A joint's zero or the standing pose | `joints.<joint>.standing_offset_rad`, and `calibration_revision` for the joint-zero calibration in force; edited by hand in `actuators.yaml` with its source (never move URDF joint origins for this) | Standing pose, simulated travel, ankle gains and effort limits, mirror center |
 | The CAD (a new export) | Hardware delivers it to humanoid-urdf as `URDF := f(CAD)`, already at the calibration pose (see humanoid-urdf's `README.md`) | Geometry, masses, the home pose and its spawn height |
 | Joint travel or a mechanical stop | `joints.<joint>.position_limit` (standing-relative) or `mechanical_stop_calibration_rad` (URDF radians) | Joint range in the USD |
 | Drive gains, peak torque, torque-speed curve | `baseline_position_gains`, `effort`, `families.<family>.torque_speed` | Solver PD, effort limits, torque envelope |

@@ -49,7 +49,7 @@ def render_trajectory(trajectory: str | Path, cfg, out: str | Path, *, start_s: 
     Kit runs inside a ``with``: Isaac Lab picks the process's exit status from the exception its context is left with,
     which ``ExitStack.close()`` would hide, ending the process with status 0 whatever went wrong."""
     from humanoid_sim.model.description import Description
-    from humanoid_sim.runtime.render import host_scene
+    from humanoid_sim.runtime.render import host_room, host_scene
     from humanoid_sim.sensors.rtx import start_kit
     from humanoid_sim.world.trolley import GantryRig
 
@@ -58,13 +58,16 @@ def render_trajectory(trajectory: str | Path, cfg, out: str | Path, *, start_s: 
         raise ValueError(f"{trajectory} was recorded on a terrain; the sensor render scene has the flat ground only")
     desc = Description.load(cfg.robot)
     order = check_trajectory(traj, desc)
-    scene, spawn, scan_mesh = host_scene(traj.header.get("scene"))
-    recorded = traj.header.get("scene")
-    if recorded and not cfg.scene and scene is None:
-        raise ValueError(f"the recording's scene {recorded['file']} is not readable here: pass --scene (and --spawn) or "
-                         "mount the file at the same path")
-    cfg = dataclasses.replace(cfg, scene=cfg.scene or scene, spawn_m=cfg.spawn_m if cfg.scene else spawn,
-                              scan_mesh=cfg.scan_mesh or scan_mesh)
+    if cfg.room is None and (room := host_room(traj.header.get("room"))) is not None:
+        cfg = dataclasses.replace(cfg, room=room[0], spawn=room[1])
+    elif cfg.room is None:
+        scene, spawn, scan_mesh = host_scene(traj.header.get("scene"))
+        recorded = traj.header.get("scene")
+        if recorded and not cfg.scene and scene is None:
+            raise ValueError(f"the recording's scene {recorded['file']} is not readable here: pass --scene (and "
+                             "--spawn) or mount the file at the same path")
+        cfg = dataclasses.replace(cfg, scene=cfg.scene or scene, spawn_m=cfg.spawn_m if cfg.scene else spawn,
+                                  scan_mesh=cfg.scan_mesh or scan_mesh)
     host_gantry = traj.header.get("gantry")
     gantry = GantryRig.from_dict(host_gantry) if host_gantry else None
     with start_kit(cfg.device, window=window):
@@ -145,6 +148,7 @@ def _render(traj, name, desc, order, cfg, out, start_s, end_s, gantry, log, *, t
         if not session.camera_specs and not session.lidars:
             raise ValueError(f"nothing to render: {desc.robot}'s rig with sensors={cfg.sensors!r} has no camera or "
                              f"lidar the RTX sensors simulate (unsimulated: {session.unsimulated})")
+        cfg = session.cfg  # with a room's splat and lights
         if cfg.splat and session.lidars:
             raise ValueError("the lidar would trace the splat (RTX hides it from camera rays only): render the lidar "
                              "in its own pass without --splat (--no-cameras) and the cameras with it (--no-lidar)")
