@@ -332,7 +332,8 @@ class SimCore:
         bt = bt.clone()
         bt[:, self._to_solver] = target.to(bt.dtype)
         if len(self._springs):
-            bt[:, self._springs] = 0.0
+            # index_fill_, not a scalar index_put: that copies a host scalar, which a CUDA graph capture refuses
+            bt.index_fill_(1, self._springs, 0.0)
         effort = torch.zeros_like(bt)
         effort[:, self._to_solver] = self.plant.passive_effort.to(effort.dtype)
         return bt, effort
