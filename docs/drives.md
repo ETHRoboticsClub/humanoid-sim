@@ -349,7 +349,6 @@ The give can carry play, and the training plant's drive can close on the link, a
 | `physics.ankle_compliance.pitch_play_rad` | a number, or a mapping by pitch hinge (`ankle_dorsiflexion_l`, `ankle_dorsiflexion_r`); excludes the cranks' own `play_rad` | rad, half width |
 | `physics.ankle_compliance.pitch_stiffness_nm_per_rad`, `roll_stiffness_nm_per_rad` | the same; null: what the springs give | N m/rad of the foot |
 | `ankle_pitch_play`, `ankle_pitch_stiffness`, `ankle_roll_stiffness` | randomization specs, per env and ankle (selector `ankles`), device parameters redrawn at every reset; the two stiffnesses need their profile value as nominal | rad, N m/rad |
-| `physics.link_feedback` | a boolean, or `{joint_give: bool, ankle_compliance: bool}` (an absent key is false) | |
 
 With `physics.link_feedback: {joint_give: true, ankle_compliance: false}` the cranks do not close on the link, so the drive reports its own side: the policy reads the crank angles a rigid linkage would give, and the foot sags behind them by the play and the springs. `tests/test_ankle_pitch_play.py` checks the equations and the plant on the CPU, and `tests/test_ankle_pitch_play_physics.py` on Kamino at 5 ms that the foot's pitch and roll follow their own stiffnesses and the gap, that the readings do not see what the foot does, that each ankle's draws reach the foot and that the plant stays stable.
 
