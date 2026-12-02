@@ -40,6 +40,7 @@ import numpy as np
 from humanoid_sim.world.scan import ScanFiles
 
 STATIC_BOXES_PRIM = "/World/StaticBoxes"
+WALL_ATTR = "humanoid:wall"  # a Cube's bool: whether the box is a wall
 WALL_RGB = (0.8, 0.78, 0.74)  # drawing only
 DEFAULT_RGB = (0.62, 0.6, 0.57)
 
@@ -62,30 +63,35 @@ class StaticBoxes:
     @classmethod
     def load(cls, path: str | Path, spawn_m: Sequence[float] = (0.0, 0.0), *, scan: ScanFiles | None = None
              ) -> StaticBoxes:
-        """The boxes of the file at ``path``, with the scene point ``spawn_m`` (x, y) at the world origin, and the
-        room's ``scan`` for drawing."""
+        """The boxes of the file at ``path`` (an ``.npz``, or a room's USD file, ``world/room.py``), with the scene
+        point ``spawn_m`` (x, y) at the world origin, and the room's ``scan`` for drawing."""
+        from humanoid_sim.world import room
+
         path = Path(path)
         raw = path.read_bytes()
         if len(raw) < 1024 and raw.startswith(b"version https://git-lfs"):
             raise ValueError(f"{path} is a git-lfs pointer; run 'git lfs pull' where it comes from")
         if len(spawn_m) != 2:
             raise ValueError(f"spawn_m {tuple(spawn_m)}: the scene point (x, y) placed at the world origin")
-        with np.load(path) as data:
-            missing = {"center", "half", "yaw"} - set(data.files)
-            if missing:
-                raise ValueError(f"{path}: static boxes need {sorted(missing)}")
-            center = np.asarray(data["center"], dtype=np.float64)
-            half = np.asarray(data["half"], dtype=np.float64)
-            n = len(center)
-            yaw = np.broadcast_to(np.asarray(data["yaw"], dtype=np.float64), (n,)).copy()
-            rgb = (np.asarray(data["rgb"], dtype=np.float64) if "rgb" in data.files
-                   else np.tile(DEFAULT_RGB, (n, 1)))
-            wall = np.asarray(data["wall"]) if "wall" in data.files else None
-            if wall is not None:
-                if wall.dtype != bool or wall.shape != (n,):
-                    raise ValueError(f"{path}: wall must be [N] bool (N = {n}), got {wall.dtype} {wall.shape}")
-                rgb = np.where(wall[:, None], WALL_RGB, rgb)
-            floor = np.asarray(data["floor_corners"], dtype=np.float64) if "floor_corners" in data.files else None
+        if room.is_room_file(path):
+            data = room.read_boxes(path)
+        else:
+            with np.load(path) as npz:
+                data = {k: npz[k] for k in npz.files}
+        missing = {"center", "half", "yaw"} - set(data)
+        if missing:
+            raise ValueError(f"{path}: static boxes need {sorted(missing)}")
+        center = np.asarray(data["center"], dtype=np.float64)
+        half = np.asarray(data["half"], dtype=np.float64)
+        n = len(center)
+        yaw = np.broadcast_to(np.asarray(data["yaw"], dtype=np.float64), (n,)).copy()
+        rgb = np.asarray(data["rgb"], dtype=np.float64) if "rgb" in data else np.tile(DEFAULT_RGB, (n, 1))
+        wall = np.asarray(data["wall"]) if "wall" in data else None
+        if wall is not None:
+            if wall.dtype != bool or wall.shape != (n,):
+                raise ValueError(f"{path}: wall must be [N] bool (N = {n}), got {wall.dtype} {wall.shape}")
+            rgb = np.where(wall[:, None], WALL_RGB, rgb)
+        floor = np.asarray(data["floor_corners"], dtype=np.float64) if "floor_corners" in data else None
         if center.shape != (n, 3) or half.shape != (n, 3) or rgb.shape != (n, 3):
             raise ValueError(f"{path}: center, half and rgb must be [N, 3] (N = {n})")
         if n == 0 or not (half > 0).all():
@@ -163,7 +169,7 @@ def spawn_static_boxes(prim_path: str, cfg, translation=None, orientation=None, 
     the box's."""
     import isaaclab.sim as sim_utils
     from isaaclab.sim.spawners.materials import RigidBodyMaterialBaseCfg
-    from pxr import Gf, UsdGeom, UsdPhysics
+    from pxr import UsdGeom, UsdPhysics
 
     if not (translation is None or np.allclose(translation, 0.0)) or not (
             orientation is None or np.allclose(orientation, (0.0, 0.0, 0.0, 1.0))):
@@ -174,22 +180,40 @@ def spawn_static_boxes(prim_path: str, cfg, translation=None, orientation=None, 
     material = f"{prim_path}/PhysicsMaterial"
     sim_utils.spawn_rigid_body_material(material, RigidBodyMaterialBaseCfg(
         static_friction=cfg.friction, dynamic_friction=cfg.friction, restitution=0.0))
-    quat = boxes.quat_xyzw()
-    for i in range(len(boxes)):
-        cube = UsdGeom.Cube.Define(stage, box_prim_path(i, prim_path))
-        cube.CreateSizeAttr(2.0)  # unit half extents, scaled to the box's
-        cube.AddTranslateOp().Set(Gf.Vec3d(*boxes.center[i]))
-        cube.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(float(quat[i, 3]), *map(float, quat[i, :3])))
-        cube.AddScaleOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*boxes.half[i]))
-        cube.CreateDisplayColorAttr([Gf.Vec3f(*map(float, boxes.rgb[i]))])
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-        sim_utils.bind_physics_material(cube.GetPath(), material, stage=stage)
+    for cube in author_boxes(stage, prim_path, boxes):
+        if cfg.collide:
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+            sim_utils.bind_physics_material(cube.GetPath(), material, stage=stage)
     return root
 
 
-def static_boxes_cfg(file: str | Path, spawn_m: Sequence[float] = (0.0, 0.0), *, friction: float):
+def author_boxes(stage, root: str, boxes: StaticBoxes) -> list:
+    """Author ``boxes`` on ``stage`` under the Xform ``root``, one ``Cube`` prim each (:func:`box_prim_path`): a unit
+    cube scaled to the box's half extents, turned by its yaw, its display colour the box's, and ``humanoid:wall`` when
+    the boxes say which are walls. The collision API is the caller's. Returns the cubes."""
+    from pxr import Gf, Sdf, UsdGeom
+
+    UsdGeom.Xform.Define(stage, root)
+    quat = boxes.quat_xyzw()
+    cubes = []
+    for i in range(len(boxes)):
+        cube = UsdGeom.Cube.Define(stage, box_prim_path(i, root))
+        cube.CreateSizeAttr(2.0)  # unit half extents, scaled to the box's
+        cube.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*map(float, boxes.center[i])))
+        cube.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(float(quat[i, 3]), *map(float, quat[i, :3])))
+        cube.AddScaleOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*map(float, boxes.half[i])))
+        cube.CreateDisplayColorAttr([Gf.Vec3f(*map(float, boxes.rgb[i]))])
+        if boxes.wall is not None:
+            cube.GetPrim().CreateAttribute(WALL_ATTR, Sdf.ValueTypeNames.Bool).Set(bool(boxes.wall[i]))
+        cubes.append(cube)
+    return cubes
+
+
+def static_boxes_cfg(file: str | Path, spawn_m: Sequence[float] = (0.0, 0.0), *, friction: float,
+                     collide: bool = True):
     """The boxes in ``file`` (``spawn_m`` at the world origin) as an Isaac Lab scene entity at
-    :data:`STATIC_BOXES_PRIM`, every box with the ground's ``friction``."""
+    :data:`STATIC_BOXES_PRIM`, every box with the ground's ``friction``. Without ``collide`` they are on the stage for
+    rays and drawing only (a room whose collision comes from convex pieces, ``world/hulls.py``)."""
     from dataclasses import MISSING
 
     from isaaclab.assets import AssetBaseCfg
@@ -202,8 +226,10 @@ def static_boxes_cfg(file: str | Path, spawn_m: Sequence[float] = (0.0, 0.0), *,
         file: str = MISSING
         spawn_m: tuple[float, float] = (0.0, 0.0)
         friction: float = MISSING
+        collide: bool = True
 
-    spawn = StaticBoxesCfg(file=str(file), spawn_m=(float(spawn_m[0]), float(spawn_m[1])), friction=float(friction))
+    spawn = StaticBoxesCfg(file=str(file), spawn_m=(float(spawn_m[0]), float(spawn_m[1])), friction=float(friction),
+                           collide=bool(collide))
     return AssetBaseCfg(prim_path=STATIC_BOXES_PRIM, spawn=spawn)
 
 

@@ -26,7 +26,7 @@ def _desc(tmp_path, *links):
     import xml.etree.ElementTree as ET
 
     names = {link.get("name") for link in ET.parse(urdf).getroot().findall("link")}
-    return SimpleNamespace(usd_model=None, urdf_path=urdf, link_names=lambda: names)
+    return SimpleNamespace(usd_model=None, urdf_path=urdf, link_names=lambda: names, unactuated_joints=frozenset())
 
 
 # -- discovery ------------------------------------------------------------------------------------

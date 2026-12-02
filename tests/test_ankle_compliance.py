@@ -83,11 +83,12 @@ def test_rigid_asset_is_untouched_and_the_variant_adds_one_spring_per_crank(desc
     from humanoid_sim.model.usd import crank_joints
 
     profile = load_profile(desc.robot)
-    rigid = build_asset(desc, profile, tmp_path)
-    assert rigid.parent == asset_dir(desc, profile, tmp_path)
-    assert asset_dir(desc, profile, tmp_path, ankle_compliance=False) == rigid.parent
-    variant = build_asset(desc, profile, tmp_path, ankle_compliance=True)
-    assert variant.parent == asset_dir(desc, profile, tmp_path, ankle_compliance=True) != rigid.parent
+    # Without the profile's joint give (test_joint_give.py), so only the crank springs differ.
+    rigid = build_asset(desc, profile, tmp_path, joint_give=())
+    assert rigid.parent == asset_dir(desc, profile, tmp_path, joint_give=())
+    assert asset_dir(desc, profile, tmp_path, ankle_compliance=False, joint_give=()) == rigid.parent
+    variant = build_asset(desc, profile, tmp_path, ankle_compliance=True, joint_give=())
+    assert variant.parent == asset_dir(desc, profile, tmp_path, ankle_compliance=True, joint_give=()) != rigid.parent
 
     rigid_stage = Usd.Stage.Open(str(rigid))
     assert not [p for p in rigid_stage.Traverse()
@@ -160,7 +161,8 @@ def test_spring_gains_come_from_the_profile_and_are_required(tmp_path):
 
 def test_the_defaults_keep_the_linkage_rigid():
     knobs = load_profile("ethrc_v1")["physics"]["ankle_compliance"]
-    assert knobs == {"stiffness_nm_per_rad": None, "damping_nm_s_per_rad": None}
+    assert knobs == {"stiffness_nm_per_rad": None, "damping_nm_s_per_rad": None, "play_rad": None, "pitch_play_rad": None,
+                     "pitch_stiffness_nm_per_rad": None, "roll_stiffness_nm_per_rad": None}
 
 
 def test_spring_knobs_select_cranks_and_draw_per_env():

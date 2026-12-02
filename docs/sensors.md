@@ -13,7 +13,7 @@ Drive feedback and IMU samples are measured signals, the ones the real robot has
 | `Mti610` | `imu` | Xsens (Movella) MTi-610 | V1 |
 | `UnitreeG1Imu` | `imu` | Unitree G1 body IMU (figures unmeasured: an ideal sensor) | G1 |
 | `OakDW` | `camera` | Luxonis OAK-D-W | V1 |
-| `RealSenseD435i` | `camera` | Intel RealSense D435i | the `g1-cameras-d435` extra rig (the lab G1's camera service finds no D435) |
+| `RealSenseD435i` | `camera` | Intel RealSense D435i | the `g1-cameras-d435` extra rig (a stock G1's; the lab unit has none) |
 | `ZedMini` | `camera` | Stereolabs ZED Mini | the `g1-cameras` extra rig |
 | `ZedMiniImu` | `imu` | The ZED Mini's built-in IMU (**a modeled guess**: rate from the datasheet, noise and mount not published) | the `g1-cameras` extra rig, as `zed_imu` |
 | `LivoxMid360` | `lidar` | Livox Mid-360 | G1 |
@@ -22,7 +22,7 @@ A camera class lists its streams as Controls' backend for the product publishes 
 
 What an instance takes depends on the kind. An `Imu` takes its configured `sample_period_ns` and its delivery to the host (`burst_period_ns`, `in_burst_spacing_ns`; by default every sample as it is taken). A `Camera` takes its resolution, `frame_period_ns` and the unit's calibration per stream: its pinhole `intrinsics` `(fx, fy, cx, cy)` (OpenCV's convention), and where the unit's calibration gives them its lens `distortion` (`(model, coefficients)`, model `plumb_bob`, `rational_polynomial` or `equidistant`, coefficients in camera_info's order) its optical centre (`stream_offsets_m`, in place of the nominal one) and its optical frame's orientation (`stream_rotations_xyzw`, a unit quaternion in the camera frame, in place of the nominal x right, y down, z forward). A camera whose rig frame is a link with other axes than the camera frame's (x forward, y left, z up) also takes `link_from_camera_xyzw`, the camera frame's orientation in that link (a unit quaternion; its origin is the link's), and the sensors render it turned that way. A `Camera` also takes its frames' delivery to the robot's stack: `latency_ns` `(low, high)`, from a frame's exposure to its arrival, and `drop_probability`, the chance that a frame is lost (none by default; applied with the `latency` and `drops` camera effects, [rtx-sensors.md](rtx-sensors.md#frame-latency-and-drops)). A `Lidar` takes only its frame. Figures are checked when a class is defined, an instance's values when it is made.
 
-A `Rig` names a robot's instances. Each robot's rig is in `src/humanoid_sim/sensors/rigs.py`, as on the robot; `rigs.EXTRAS` holds rigs that add sensors a robot's rig does not declare, by name (`g1-cameras`: the ZED Mini and D435i the lab G1 is reported to carry). The runtime names the rig's IMU in its descriptor (`imu`: model, product, frame and delivery; [runtime.md](runtime.md#descriptor)), so a client such as Controls' `xsens_sim` can check which device its samples come from.
+A `Rig` names a robot's instances. Each robot's rig is in `src/humanoid_sim/sensors/rigs.py`, as on the robot; `rigs.EXTRAS` holds rigs that add sensors a robot's rig does not declare, by name (`g1-cameras`: the ZED Mini the lab G1 carries; `g1-cameras-d435` adds a stock G1's head D435i). The cameras' factory calibrations, read off each unit and named by serial, are in [`calibration/`](../calibration/README.md). The runtime names the rig's IMU in its descriptor (`imu`: model, product, frame and delivery; [runtime.md](runtime.md#descriptor)), so a client such as Controls' `xsens_sim` can check which device its samples come from.
 
 ```python
 def ethrc_v1() -> Rig:
@@ -64,28 +64,27 @@ Frames and units are as in [drives.md](drives.md#frames): drive quantities in ra
 
 ### Reporting in training
 
-A real drive does not report its physical state exactly. It reports whole encoder counts, a velocity measured over its controller sample, and a torque in whole mNm. In the runtime, Controls' `Epos4Slave` (its simulated EPOS4 drive) turns the plant's physical feedback into the drive's process data, so the runtime publishes physical feedback and leaves reporting to Controls; applying it in both places would quantize twice. Training has no Controls in the loop, so `DriveReporting` in `src/humanoid_sim/devices/reporting.py` mirrors `Epos4Slave` (`setFeedback`, `reportedPosition`, `reportedVelocityMilliRpm`, `torqueEstimate_mNm`):
+A real drive does not report its physical state exactly. It reports whole encoder counts, a velocity measured over its controller sample, and a torque in whole mNm. In the runtime, Controls' `Epos4Slave` (its simulated EPOS4 drive) turns the plant's feedback into the drive's process data. The runtime runs `DriveReporting` too, without the position's one-count jitter: whole counts, whole motor-encoder increments per sample and whole mNm are what `Epos4Slave` rounds to, so a second rounding leaves them as they are, and the torque noise below is what the fake drive lacks (it is added here once, [runtime.md](runtime.md#drive-feedback-as-the-master-reads-it)). Training has no Controls in the loop, so `DriveReporting` in `src/humanoid_sim/devices/reporting.py` mirrors `Epos4Slave` at Controls 3fa2c567a (`setFeedback`, `reportedPosition`, `reportedMotorEncoderVelocityMilliRpm`, `torqueEstimate_mNm`):
 
-- Position: whole encoder counts of the drive's reading (the truth plus its `encoder_offset`), `round(position · cpr / 2π)`, plus a jitter of -1, 0 or +1 count drawn uniformly on every read, converted back with `counts · 2π / cpr`. `cpr` is the encoder's counts per revolution.
-- Velocity: whole counts per controller sample, `round(velocity · cpr / 2π · T)` with `T = 1 / controller_rate_hz`, converted back to rad/s.
+- Position: whole encoder counts of the drive's reading (the truth plus its `encoder_offset`), `round(position · cpr / 2π)`, plus a jitter of -1, 0 or +1 count drawn uniformly on every read, converted back with `counts · 2π / cpr`. `cpr` is the output encoder's counts per revolution.
+- Velocity: the joint velocity the drive computes from its motor encoder, EPOS4 0x34CA. Joint Host reads it since Controls e81f4ec15, and a policy bundle without a `joint_velocity` declaration observes it; 0x606C, whole output-encoder counts per sample, is no longer mapped. The model is whole motor-encoder increments per controller sample through the gear, `round(velocity · n / 2π · T)` with `T = 1 / controller_rate_hz`, converted back to rad/s and rounded to whole milli-rpm, the object's unit. `n = 4 · pulses · numerator / denominator` is the motor encoder's increments per joint revolution: a quadrature encoder of `pulses` lines behind a gear of `numerator / denominator`. A profile gives them per family in `devices.encoders.<family>` as `motor_encoder_pulses` (0x3010:01) and `gear_reduction: [numerator, denominator]` (0x3003), both or neither. Where it gives neither, as the V1's does for every family, they are the fake drive's HEJ90 figures, 20480 pulses behind 4761/169, which Controls' fake bank also uses for every family. The velocity is the drive side's: with a give or a crank spring the reported position is the link's, but the velocity stays the motor's, as 0x34CA is.
 - Applied torque: rounded to whole mNm. The demanded torque passes through unchanged.
 
-On top of that, `DriveReporting` adds two errors that Controls' fake drive does not have, measured on the robot (the V1 excitation captures exc-53f09771 and exc-5fd2bcca, 2026-10-28, in windows where a drive stayed within 2 counts for 0.5 s). Each is a per-family sigma in the profile's `devices.feedback_noise`, and `for_drives(..., noise=False)` or `TrainPlantCfg.feedback_noise=False` turns both off:
+On top of that, `DriveReporting` adds one error that Controls' fake drive does not have, measured on the robot (the V1 excitation captures exc-53f09771 and exc-5fd2bcca, 2026-10-28, in windows where a drive stayed within 2 counts for 0.5 s). It is a per-family sigma in the profile's `devices.feedback_noise`, and `for_drives(..., noise=False)` or `TrainPlantCfg.feedback_noise=False` turns it off:
 
-- Velocity dither: a Gaussian of `velocity_dither_counts` (0.5 to 0.52 counts per sample on every family) added to the true counts per sample before the rounding. The real reading is whole counts per sample (to within 0.05 of a count), but a drive at rest reads +-1 count in 31 to 33 % of its samples, symmetrically, and +-2 in under 0.4 %; the model gives 31 to 33 % and 0.3 %. A HEJ90 at rest then reads with an RMS of 2.2 rad/s, a HEJ70 or HEJ50 with 0.55 rad/s. This is the dither of the current 0x606C reading; it does not change what the sim reports otherwise.
 - Torque noise: white Gaussian noise of `torque_nm` (0.46 Nm on the HEJ90, 0.11 on the HEJ70, 0.05 on the HEJ50) on the applied torque before the rounding. It is the standard deviation of the torque reading of a drive at rest. In motion the reading varies much more, which is the drive's current, and is not modeled.
 
-The position jitter stays as it is. At rest the sim's reading differs from the window's median count in 67 % of the samples and the robot's in 25 to 30 %, which is 1 count at most either way.
+The velocity has no noise beyond its quantization. The same captures show 0x606C at rest a count off zero in 31 to 33 % of its samples, but that dither was the 0x606C reading's, and 0x34CA's noise has not been measured, so none is added. The position jitter stays as it is. At rest the sim's reading differs from the window's median count in 67 % of the samples and the robot's in 25 to 30 %, which is 1 count at most either way.
 
 Rounding is half away from zero, as C's `lround` does. The resulting resolution (controller rate 2500 Hz for every family, so `T` = 400 µs):
 
-| Family | Encoder (counts/rev) | Position step | Velocity step |
-|---|---|---|---|
-| HEJ90-48-140 | 4096 | 1.534 mrad | 3.835 rad/s |
-| HEJ70-48-50 | 16384 | 0.383 mrad | 0.959 rad/s |
-| HEJ50-48-30 (arms and ankle cranks) | 16384 | 0.383 mrad | 0.959 rad/s |
+| Family | Encoder (counts/rev) | Position step | Motor increments/rev | Velocity step |
+|---|---|---|---|---|
+| HEJ90-48-140 | 4096 | 1.534 mrad | 2,307,817 | 6.81 mrad/s |
+| HEJ70-48-50 | 16384 | 0.383 mrad | 2,307,817 (the fake drive's) | 6.81 mrad/s |
+| HEJ50-48-30 (arms and ankle cranks) | 16384 | 0.383 mrad | 2,307,817 (the fake drive's) | 6.81 mrad/s |
 
-The velocity is coarse: without the dither, a HEJ90 joint moving slower than half a step, 1.92 rad/s, reports 0 (0.48 rad/s on a HEJ70 or HEJ50).
+A joint moving slower than half a step, 3.4 mrad/s, reports 0. The old 0x606C reading's step was 3.835 rad/s on a HEJ90 and 0.959 rad/s on a HEJ70 or HEJ50.
 
 ```python
 import torch
@@ -96,12 +95,12 @@ from humanoid_sim.model.description import Description
 
 desc = Description.load("ethrc_v1")
 drives = list(desc.drives)
-reporting = DriveReporting.for_drives(desc, drives, load_profile("ethrc_v1"), jitter=False)
+reporting = DriveReporting.for_drives(desc, drives, load_profile("ethrc_v1"), jitter=False, noise=False)
 fb = DriveFeedback(*(torch.zeros(1, len(drives)) for _ in range(4)))
 knee = drives.index("maxonHEJ90L4")
 fb.position_rad[0, knee], fb.velocity_rad_s[0, knee], fb.applied_torque_nm[0, knee] = 2.3074, 1.0, 12.3456
 out = reporting.report(fb)
-# knee: 2.30711 rad (1504 counts), 0.0 rad/s, 12.346 Nm
+# knee: 2.30711 rad (1504 counts), 1.00049 rad/s (147 increments per sample, 9554 milli-rpm), 12.346 Nm
 ```
 
 ### Measured feedback in training
@@ -119,13 +118,13 @@ A history entry is taken at the start of each physics step: the state at that ti
 
 #### Feedback age
 
-The master does not see the drives' state at every step. The robot's drives deliver their process data (PDO feedback) at whole bus cycles (1.5 ms), but only every 3.4 cycles on average: 35,814 spacings in the same captures have a mean of 5.08 ms and 3.0 to 7.5 ms from p5 to p95, and all 22 drives of a frame arrive together. `FeedbackSampler` (`src/humanoid_sim/devices/sampling.py`) holds the reported feedback between such samples: a sample is taken when its time comes (at the first physics step that starts at or after it), and the next one `k` bus cycles after the nominal time of this one, `k` drawn from the profile's `devices.feedback_sampling` (probabilities of 1 to 10 cycles). One draw per env, shared by its drives. Each held value repeats exactly, noise included, until the next sample. The spacing of the measured samples has a lag-1 autocorrelation of -0.40; the draws are independent. `TrainPlantCfg.feedback_sampling=False` reports the present state at every step. The publish delay past a sample (2.24 ms median) is not modeled. A physics period longer than a bus cycle takes at most one sample per step.
+The master does not see the drives' state at every step. The robot's drives deliver their process data (PDO feedback) at whole bus cycles (1.5 ms), but only every 3.4 cycles on average: 35,814 spacings in the same captures have a mean of 5.08 ms and 3.0 to 7.5 ms from p5 to p95, and all 22 drives of a frame arrive together. `FeedbackSampler` (`src/humanoid_sim/devices/sampling.py`) holds the reported feedback between such samples: a sample is taken when its time comes (at the first physics step that starts at or after it), and the next one `k` bus cycles after the nominal time of this one, `k` drawn from the profile's `devices.feedback_sampling` (probabilities of 1 to 10 cycles). One draw per env, shared by its drives. Each held value repeats exactly, noise included, until the next sample. The spacing of the measured samples has a lag-1 autocorrelation of -0.40; the draws are independent. `TrainPlantCfg.feedback_sampling=False` reports the present state at every step. The publish delay past a sample, 2.24 ms median (`t_publish - t_source` of the same captures; 1.58 to 2.94 ms from p5 to p95), is the profile's `devices.feedback_sampling.publish_delay_ns`: a sample is visible that long after it was taken, at the first physics step at or after that time (its median; the spread is not modeled), and the first sample after a reset is visible at once. So a reading is on average 5.3 ms old at 1 ms steps (the held sample's 2.8 ms and the delay's 2.2 ms, rounded by the step grid); the policy's 8.4 ms on the robot includes Controls' own cycle. A physics period longer than a bus cycle takes at most one sample per step. The runtime holds its feedback the same way.
 
 ```python
 plant = env.action_manager.get_term("drives").plant
 m = plant.measured()
 q = m.drive.position_rad          # [E, 22] rad, whole encoder counts, offset included
-v = m.drive.velocity_rad_s        # [E, 22] rad/s, whole counts per 400 us sample
+v = m.drive.velocity_rad_s        # [E, 22] rad/s, whole motor-encoder increments per 400 us sample
 tau = m.drive.applied_torque_nm   # [E, 22] Nm, whole mNm
 gyro = m.imu.gyro[:, 0]           # [E, 3] rad/s, newest delivered sample
 ```
@@ -154,7 +153,7 @@ The plant simulates the rig's `imu`: on the V1 an MTi-610, on the G1 its body IM
 
 ### Mount and ideal input
 
-The sensor sits at the URDF's `imu_joint` (`Description.imu_mount`, `imu_sensor_cfg` in `src/humanoid_sim/physics/isaaclab.py`): its parent link and the joint's origin. Its frame is the chip frame given by that joint; on the V1 it is measured about 1.1° off the description's (see [The V1's MTi-610 at rest](#the-v1s-mti-610-at-rest)). Isaac Lab's IMU sensor provides, at each step boundary, the angular velocity (rad/s) and the specific force (m/s²) in the sensor frame. Specific force is what an accelerometer measures: at rest it reads gravity's reaction, 9.81 m/s² pointing up.
+The sensor sits at the URDF's `imu_joint` (`Description.imu_mount`, `imu_sensor_cfg` in `src/humanoid_sim/physics/isaaclab.py`): its parent link and the joint's origin. Its frame is the chip frame given by that joint; on the V1 it is measured about 1.1° off the description's, which the sim does not apply (see [The V1's MTi-610 at rest](#the-v1s-mti-610-at-rest)). Isaac Lab's IMU sensor provides, at each step boundary, the angular velocity (rad/s) and the specific force (m/s²) in the sensor frame. Specific force is what an accelerometer measures: at rest it reads gravity's reaction, 9.81 m/s² pointing up.
 
 The plant advances the IMU at the start of every physics step, to that step's start time (`SimCore.step`, `RobotPlant.pre_physics`). What a consumer reads after a step therefore holds the samples measured and delivered up to the start of that step; a sample or burst that falls inside the step shows up one step later.
 
@@ -173,10 +172,10 @@ The V1's MTi at rest bears out both the formula and the figures (`/imu/data_raw`
 
 The model also gives the sensor a bias, per axis and env:
 
-- Turn-on bias (`turn_on`): drawn at every reset from a normal distribution with the model's 1σ (`gyro_turn_on_bias_rad_s`, `accel_turn_on_bias_m_s2`), constant until the next reset. The MTi-610's figures, 1.8e-3 rad/s and 0.02 m/s², are modeled from the V1's unit ([below](#the-v1s-mti-610-at-rest)); the 2026-10-28 excitation captures (`exc-53f09771`, `exc-5fd2bcca`) read gyro run means of 0.0 to 0.1, 2.1 to 2.2 and 1.3 to 1.7e-3 rad/s in `base_link`, the same size, and 0.09 to 0.12 rad of yaw over their first 60 s against 0.11 rad RMS for the model. The runtime redraws it at every IMU reset, not only at power-on.
+- Turn-on bias (`turn_on`): drawn at every reset from a normal distribution with the model's 1σ (`gyro_turn_on_bias_rad_s`, `accel_turn_on_bias_m_s2`), constant until the next reset. The runtime draws it once per power-on, at a session's start (`ImuDelivery.reset(..., redraw_bias=False)` for a RESET), as the sensor keeps it until its power is cycled. The MTi-610's figures, 1.8e-3 rad/s and 0.02 m/s², are modeled from the V1's unit ([below](#the-v1s-mti-610-at-rest)); the 2026-10-28 excitation captures (`exc-53f09771`, `exc-5fd2bcca`) read gyro run means of 0.0 to 0.1, 2.1 to 2.2 and 1.3 to 1.7e-3 rad/s in `base_link`, the same size, and 0.09 to 0.12 rad of yaw over their first 60 s against 0.11 rad RMS for the model. A RESET command in the runtime keeps it and the drift.
 - In-run drift (`drift`): a first-order Gauss-Markov process advanced every sample, whose stationary σ is the model's bias instability (`gyro_bias_instability_rad_s`, `accel_bias_instability_m_s2`: for the MTi-610 8 °/h and 15 µg) and whose correlation time is `bias_correlation_time_ns` (for the MTi-610 200 s, modeled from the V1's unit). A reset draws it from its stationary distribution.
 
-On top of the model, each env has a gyro bias `gyro_bias` (rad/s), an accelerometer bias `accel_bias` (m/s²) and a `misalignment` (a rotation vector in rad: the sensor's rotation in its mount). A sample is `R(misalignment) · ideal + bias + turn_on + drift + noise`. In training the three come from the `imu_gyro_bias`, `imu_accel_bias` and `imu_misalignment` [randomization](training.md#randomization) parameters and stay constant through an episode; a task adds them to widen what the model gives. In the runtime they are zero unless an `imu_bias` or `imu_spike` fault is injected (see [drives.md](drives.md#physical-faults)).
+On top of the model, each env has a gyro bias `gyro_bias` (rad/s), an accelerometer bias `accel_bias` (m/s²) and a `misalignment` (a rotation vector in rad: the sensor's rotation in its mount). A sample is `R(misalignment) · ideal + bias + turn_on + drift + noise`. In training the three come from the `imu_gyro_bias`, `imu_accel_bias` and `imu_misalignment` [randomization](training.md#randomization) parameters and stay constant through an episode; a task adds them to widen what the model gives. `misalignment` starts at the profile's mount rotation `devices.imu_mount` (`misalignment_deg`, a rotation vector in chip axes) if it has one, else at zero, in training and in the runtime, and a randomization `add` widens it around that. The V1 profile has none ([below](#the-v1s-mti-610-at-rest)). The gyro and accelerometer biases are zero in the runtime unless an `imu_bias` or `imu_spike` fault is injected (see [drives.md](drives.md#physical-faults)).
 
 Each of the three is a vector over the sensor axes `x`, `y` and `z`. A spec draws every axis unless its `select` key, a regular expression over the axis names, picks some. The dict form takes `select` as `ParamSpec` does:
 
@@ -206,7 +205,7 @@ The MTi-610's turn-on biases and correlation time come from the V1's unit at res
 - Accelerometer turn-on bias: the means moved by 3e-3 m/s² at most across the power-ons, partly the robot settling on the bars. Their norm is 9.7875 to 9.7877 m/s² every time, 0.02 m/s² below local gravity (about 9.807 m/s²). That is a bias or a scale error; gravity alone does not tell which. The model's 1σ is that size, 0.02 m/s².
 - Noise and bias instability (overlapping Allan deviation of the 45-minute run): the gyro reads 0.90 to 1.10e-4 rad/s/√Hz and 3.4 to 4.3e-5 rad/s; the accelerometer 4.6 to 5.6e-4 m/s²/√Hz and 0.5 to 1.5e-4 m/s². That bears out the leaflet's figures (1.22e-4, 3.88e-5, 5.88e-4 and 1.47e-4), which the model keeps.
 - Correlation time: a fit of white noise plus a first-order Gauss-Markov process to each axis' Allan variance gives 103 s (gyro x), 285 s (gyro y) and 194 s (accelerometer y and z). Gyro z and accelerometer x are longer than the run resolves. The model takes 200 s.
-- Mount: the URDF's `imu_joint` puts the chip's −x up when `base_link` is level, so it should read (−9.81, 0, 0) m/s². The means put the torso 1.94° pitched forward and 0.10° low on the right. A phone on the top of the shoulders, read once each way round so its own offset cancels, puts the torso 0.94° forward and 0.57° low on the right. If the shoulder top is level in `base_link`, the chip sits about 1.0° in pitch and 0.5° in roll (1.1°) off the URDF's mount. Gravity alone does not show yaw. This is unconfirmed: the shoulder face is not checked against the CAD, and the phone was read off its plot. The description keeps its mount until Controls' IMU mount calibration measures it; `imu_misalignment` covers it in training meanwhile.
+- Mount: the URDF's `imu_joint` puts the chip's −x up when `base_link` is level, so it should read (−9.81, 0, 0) m/s². The means put the torso 1.94° pitched forward and 0.10° low on the right. A phone on the top of the shoulders, read once each way round so its own offset cancels, puts the torso 0.94° forward and 0.57° low on the right. If the shoulder top is level in `base_link`, the chip sits about 1.0° in pitch and 0.5° in roll (1.1°) off the URDF's mount. Gravity alone does not show yaw. This is unconfirmed: the shoulder face is not checked against the CAD, and the phone was read off its plot. The description keeps its mount until Controls' IMU mount calibration measures it. As a mount rotation the tilt is about [0, 1.0, -0.5]° in chip axes (about the chip's y for the pitch, about its z for the roll). The V1 profile does not apply it: humanoid-learning's training plant carries the IMU pitch from a static fit (2.8°), and a profile tilt would add to it.
 - Latency against the drives (2026-11-07, the robot hanging from the gantry's cables, drives powered and disarmed): 31 sharp taps on the pelvis, `/imu/data_raw` and `/ethrc/drive_feedback` recorded together. The IMU sees each tap first, by its CAN receipt stamp. The drives' motor encoders (`motor_position_rad`, by `source_stamp_ns`) start moving 5 to 7 ms later on average (± 0.4 ms over the taps, depending on how the encoders' onset is extrapolated between their samples, 4.5 ms apart). On every tap they still read still at least 0.8 ms after the IMU's onset. So the MTi's delay before the host's stamp is shorter than the drive feedback's, by 5 to 7 ms less the time the limbs take to start moving against the pelvis. The test does not give that delay alone, because the drive chain's own delay is unknown. The profile's `devices.imu_path` starts at that stamp.
 
 ### Delivery
@@ -321,7 +320,7 @@ The runtime host writes the truth region every `truth_every` steps (default 5, s
 | `mass_kg` | kg | Total robot mass |
 | `sole[2]` | | The two sole plates, left then right |
 
-The sole plates are the [sole boxes](glossary.md#sole-box), the box contact primitives fitted under each foot (on the body carrying each foot_roll joint; see [robot-model.md](robot-model.md#the-prepared-urdf)). Per plate:
+The sole plates are the [sole boxes](glossary.md#sole-box), the box contact primitives fitted under each foot (on the body carrying each ankle_inversion joint; see [robot-model.md](robot-model.md#the-prepared-urdf)). Per plate:
 
 | Field | Unit | Meaning |
 |---|---|---|

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -30,7 +31,13 @@ REPO = Path(__file__).resolve().parents[1]
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--robot", default="ethrc_v1")
-    p.add_argument("--scene", required=True, help="static boxes, an .npz as src/humanoid_sim/world/boxes.py describes")
+    p.add_argument("--room", default=None, help="a whole room (USD, src/humanoid_sim/world/room.py) in place of the "
+                   "scene, collision, spawn and scan options: the robot starts at its --spawn-at point, turned and "
+                   "posed as the point says")
+    p.add_argument("--spawn-at", default=None, metavar="NAME", help="the room's spawn point (default: its default)")
+    p.add_argument("--scene", default=None, help="static boxes, an .npz as src/humanoid_sim/world/boxes.py describes")
+    p.add_argument("--collision", default=None, help="the room's convex collision pieces (world/hulls.py); the boxes "
+                   "then do not collide")
     p.add_argument("--spawn", nargs=2, type=float, default=(0.0, 0.0), metavar=("X", "Y"))
     p.add_argument("--seconds", type=float, default=4.0)
     p.add_argument("--fixed-base", action="store_true", help="weld the base where it starts, feet just above the floor")
@@ -51,22 +58,43 @@ def main() -> None:
     from humanoid_sim.signals.scene import SceneRecorder
     from humanoid_sim.sim import SimCore
     from humanoid_sim.world.boxes import StaticBoxes
+    from humanoid_sim.world.hulls import StaticHulls
+    from humanoid_sim.world.room import Room
     from humanoid_sim.world.scan import ScanFiles
 
     out = asset_dir(Description.load(args.robot), load_profile(args.robot), Path(args.assets))
     usd = out / json.loads((out / "asset.json").read_text())["usd"]
-    scan = None if args.scan_mesh is None else ScanFiles.of(args.scan_mesh, args.scan_texture, args.scan_floor_texture)
-    scene = StaticBoxes.load(args.scene, args.spawn, scan=scan)
-    print(json.dumps(scene.describe()))
-    pose, height = initial_pose(usd, args.robot, "home")
+    room = None
+    if args.room is not None:
+        if args.scene or args.collision or args.scan_mesh or tuple(args.spawn) != (0.0, 0.0):
+            p.error("--room holds the scene, collision, spawn and scan")
+        room = Room.load(args.room, args.spawn_at)
+        scene, collision = room.boxes, room.hulls
+    else:
+        if args.scene is None:
+            p.error("give a --scene or a --room")
+        scan = None if args.scan_mesh is None else ScanFiles.of(args.scan_mesh, args.scan_texture,
+                                                                  args.scan_floor_texture)
+        scene = StaticBoxes.load(args.scene, args.spawn, scan=scan)
+        collision = None if args.collision is None else StaticHulls.load(args.collision, args.spawn)
+    print(json.dumps({"room": None if room is None else room.describe(),
+                      "scene": None if scene is None else scene.describe(),
+                      "collision": None if collision is None else collision.describe()}))
+    pose, height = initial_pose(usd, args.robot, "home" if room is None else room.spawn.pose)
     sim = SimCore(usd, device=args.device, robot=args.robot, base_height_m=height + STANDING_CLEARANCE_M,
-                  fixed_base=args.fixed_base, contacts=True, scene=scene)
+                  fixed_base=args.fixed_base, contacts=True, scene=scene,
+                  collision=collision)
     recorder = SceneRecorder(sim.backend, usd, rrd=args.rrd, app_id="humanoid-sim scene", scene=scene, draw=args.draw,
                              detail=args.detail, gantry=sim.gantry)
     try:
         plant = sim.plant
         q = pose.to(device=plant.cfg.device, dtype=sim.joint_state()[0].dtype).unsqueeze(0)
         sim.write_joint_state(q, torch.zeros_like(q))
+        if room is not None and room.spawn.yaw_rad:  # facing the spawn point's heading
+            yaw = room.spawn.yaw_rad
+            root = sim.backend.robot.data.root_link_pose_w.torch.clone()
+            root[0, 3:] = torch.tensor([0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2)], device=root.device)
+            sim.backend.robot.write_root_pose_to_sim_index(root_pose=root)
         hold, _, _ = plant.map.drive_state(q, torch.zeros_like(q))
         plant.submit(DriveDemand.pd(hold, plant.drive_stiffness.expand(1, -1), plant.drive_damping.expand(1, -1)),
                      torch.zeros(1, dtype=torch.long, device=hold.device))

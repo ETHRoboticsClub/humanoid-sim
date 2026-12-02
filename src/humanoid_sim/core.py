@@ -65,7 +65,7 @@ class PlantCore:
                            NativeDriveJointMap(desc, solver_joint_names, device=dev, dtype=dt))
         physical_joints = self.solver_map.joint_names
         drives = [desc.drives[n] for n in self.map.drive_names]
-        self.envelope = TorqueSpeedEnvelope([desc.torque_speed(d.family) for d in drives],
+        self.envelope = TorqueSpeedEnvelope([desc.drive_torque_speed(d.name) for d in drives],
                                             braking=[desc.braking_limit(d.name) for d in drives], device=dev, dtype=dt)
         limit, winding = current_limits(desc, self.map.drive_names, output_current_limit=cfg.output_current_limit,
                                         winding_i2t=cfg.winding_i2t, device=dev, dtype=dt)
@@ -171,10 +171,15 @@ class PlantCore:
         on[:, self.solver_map._lin_j] = out.enabled_fraction[:, self.solver_map._lin_d].to(qd.dtype)
         return self.friction_relief * torch.tanh(qd / SLIDING_VELOCITY_RAD_S) * on
 
-    def feedback(self, q: torch.Tensor, qd: torch.Tensor) -> DriveFeedback:
+    def feedback(self, q: torch.Tensor, qd: torch.Tensor, link: torch.Tensor | None = None) -> DriveFeedback:
         """Drive-frame feedback after the step (state ``q, q̇``; torques of the step just taken). The drive-frame
-        state is kept as :attr:`post_state` for the next :meth:`pre_physics`."""
+        state is kept as :attr:`post_state` for the next :meth:`pre_physics`. ``link`` ``[E, D]``: the angle each
+        drive's link is past its own side (a give or crank spring), drive frame; the position, which the bank regulates
+        and the feedback reports, is then the link's and the velocity stays the drive side's, as on the robot (the
+        P term on the joint encoder, the D term on the motor's). None: the drive side's."""
         qdrv, vdrv, jacs = self.solver_map.drive_state(q, qd)
+        if link is not None:
+            qdrv = qdrv + link
         self._keep("post_state", (qdrv, vdrv, tuple(jacs)))
         qdrv, vdrv, _ = self.post_state
         z = torch.zeros_like(qdrv)
