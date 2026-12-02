@@ -13,7 +13,9 @@ sits between demands and the solver:
 * with ``physics.link_feedback`` the drive closes on the link as the robot's does (P on the link angle, D on the drive
   side's velocity, the link's angle reported): see :mod:`humanoid_sim.transmissions.compliance`; a give or a crank spring
   may carry play (``physics.joint_give.play_rad``, ``physics.ankle_compliance.play_rad``), which the plant moves the
-  spring's target for every physics step;
+  spring's target for every physics step; an ankle's crank springs may carry play in the foot's pitch alone
+  (``physics.ankle_compliance.pitch_play_rad``), and the drive may close on the link for the give and not for the
+  cranks (``physics.link_feedback``: a mapping), so the ankle's compliance sits behind what the drive reports;
 * :meth:`RobotPlant.measured` is what the robot's host would read: drive feedback as the drive reports it (its
   position offset included, in whole encoder counts with ±1 count of jitter, velocity in whole motor-encoder
   increments per controller sample (EPOS4 0x34CA), torque with its noise;
@@ -153,7 +155,8 @@ class RobotPlant:
     _stops = None  # StopSolref when crank_stop_stiffness or crank_stop_damping is randomized on MJWarp
     _kamino_stops = None  # KaminoCrankStops: on Kamino, when the profile or the randomization asks for soft stops
     lash_ids = torch.empty(0, dtype=torch.long)  # the give joints' and crank springs' solver ids (``_init_lash``)
-    link_feedback = False  # the drive closes on the link (``physics.link_feedback``)
+    link_feedback = False  # some drive closes on the link (``physics.link_feedback``)
+    pitch_joints: list[str] = []  # the ankles' pitch hinges that carry pitch lash (``_init_lash``)
 
     def __init__(self, robot, cfg: TrainPlantCfg | None = None, *, imu=None, contacts=None, physics_manager=None):
         """``robot``: the scene's articulation; ``imu`` / ``contacts``: its sensors (optional);
@@ -283,16 +286,24 @@ class RobotPlant:
             raise ValueError("randomizing joint_give_play needs an asset built with joint give")
         if "ankle_spring_play" in used and not self.springs:
             raise ValueError("randomizing ankle_spring_play needs an asset built with ankle compliance")
+        if "ankle_pitch_play" in used and not self.springs:
+            raise ValueError("randomizing ankle_pitch_play needs an asset built with ankle compliance")
         for s in specs:
-            if s.param in ("joint_give_play", "ankle_spring_play") and s.op == "set" and s.range[0] < 0:
+            if s.param in ("joint_give_play", "ankle_spring_play", "ankle_pitch_play") and s.op == "set" \
+                    and s.range[0] < 0:
                 raise ValueError(f"{s.param}: a play is not negative")
-        self._has_play = bool((self._play_nominal > 0).any()) or bool(used & {"joint_give_play", "ankle_spring_play"})
+        self._pitch_on = self._pitch_on or "ankle_pitch_play" in used
+        if self._pitch_on and "ankle_spring_play" in used:
+            raise ValueError("ankle_pitch_play and ankle_spring_play drive the same springs' targets: use one")
+        self._has_play = bool((self._play_nominal > 0).any()) or self._pitch_on \
+            or bool(used & {"joint_give_play", "ankle_spring_play"})
         if {"friction", "shape_friction"} <= used:
             raise ValueError("choose per-env friction or per-shape friction, not both")
         self.randomizer = Randomizer(specs, {k: v for k, v in nominal.items() if k in used},
                                      {"body": list(robot.body_names), "joint": self.core.solver_map.joint_names,
                                       "drive": self.drives, "crank": [d for d in self.cranks if d in self.springs],
                                       "give": self.give_joints,
+                                      "ankle": self.pitch_joints,
                                       "shape": [f"shape_{i}" for i in range(nominal.get("shape_friction", torch.empty(e, 0)).shape[1])]},
                                      num_envs=e, device=self.device, seed=cfg.seed, level=cfg.level)
         from humanoid_sim.physics.crank_stops import StopSolref, check_crank_stops, kamino_crank_stops
@@ -489,6 +500,9 @@ class RobotPlant:
             for name, cols in self._play_columns.items():
                 if name in v:
                     self.play_rad[env_ids, cols[0]:cols[1]] = v[name][env_ids].to(self.play_rad.dtype)
+            self.pitch_play_rad[env_ids] = self._pitch_play_nominal[env_ids]
+            if "ankle_pitch_play" in v:
+                self.pitch_play_rad[env_ids] = v["ankle_pitch_play"][env_ids].to(self.pitch_play_rad.dtype)
         if "joint_friction_ratio" in v or "joint_friction" in v:
             # The relief follows the static friction in the solver, randomized or not.
             static = v.get("joint_friction", self._nominal_physics["joint_friction"])[env_ids]
@@ -517,9 +531,20 @@ class RobotPlant:
         draws), ``link_feedback`` whether the drive closes on the link (``physics.link_feedback``)."""
         e, dev = self.num_envs, self.device
         physics = self.profile["physics"]
-        self.link_feedback = bool(physics.get("link_feedback", False))
         self.lash_ids = torch.cat([self.give_ids, self.spring_ids])
         g, c = len(self.give_ids), len(self.spring_ids)
+        knob = physics.get("link_feedback", False)
+        if isinstance(knob, dict):
+            if set(knob) - {"joint_give", "ankle_compliance"} or not all(isinstance(v, bool) for v in knob.values()):
+                raise ValueError("physics.link_feedback: a boolean, or booleans for joint_give and ankle_compliance, "
+                                 f"not {knob!r}")
+            closes = [bool(knob.get("joint_give", False))] * g + [bool(knob.get("ankle_compliance", False))] * c
+        elif isinstance(knob, bool):
+            closes = [knob] * (g + c)
+        else:
+            raise ValueError(f"physics.link_feedback: a boolean or a mapping, not {knob!r}")
+        self.link_feedback = any(closes)
+        self._link_closes = torch.tensor(closes, device=dev, dtype=torch.float32)  # [G + C] which springs the drive closes on
         cranks = [d for d in self.cranks if d in self.springs]
         by_joint = {d.joints[0]: n for n, d in self.desc.drives.items() if d.crank is None and len(d.joints) == 1}
         self._link_drive = torch.tensor([self.drives.index(by_joint[j]) for j in self.give_joints]
@@ -528,14 +553,14 @@ class RobotPlant:
                                        + [float(self.desc.drives[d].sign) for d in cranks], device=dev)
         self._link = torch.zeros(e, len(self.drives), device=dev)
 
-        def nominal(block: str, names: list[str]) -> torch.Tensor:
-            knob = (physics.get(block) or {}).get("play_rad")
+        def nominal(block: str, names: list[str], key: str = "play_rad") -> torch.Tensor:
+            knob = (physics.get(block) or {}).get(key)
             out = []
             for n in names:
                 v = knob.get(n) if isinstance(knob, dict) else knob
                 v = 0.0 if v is None else float(v)
                 if not math.isfinite(v) or v < 0:
-                    raise ValueError(f"physics.{block}.play_rad needs a non-negative value for {n}, not {v!r}")
+                    raise ValueError(f"physics.{block}.{key} needs a non-negative value for {n}, not {v!r}")
                 out.append(v)
             return torch.tensor(out, device=dev, dtype=torch.float32)
 
@@ -544,11 +569,44 @@ class RobotPlant:
         self.play_rad = self._play_nominal.clone()
         self._play_columns = {"joint_give_play": (0, g), "ankle_spring_play": (g, g + c)}
         self._lash_dt_s = self.period_ns / NS_PER_S
+        self._init_pitch_lash(cranks, nominal)
+
+    def _init_pitch_lash(self, cranks: list[str], nominal) -> None:
+        """Pitch lash (transmissions/compliance.py, Pitch lash): for each ankle linkage whose two crank springs the asset
+        has, the foot's pitch row of ``J⁻¹`` and pitch column of ``J`` at the standing pose, the two springs' places among
+        the crank springs and their drive signs, and the half play ``pitch_play_rad`` ``[E, A]`` (the profile's
+        ``physics.ankle_compliance.pitch_play_rad``, a number or a mapping by pitch hinge, else none, and what
+        ``ankle_pitch_play`` draws)."""
+        e, dev = self.num_envs, self.device
+        linkages = [lk for lk in self.desc.linkages if lk.upper in cranks and lk.lower in cranks]
+        self.pitch_joints = [lk.joints[0] for lk in linkages]
+        a = len(linkages)
+        rows, columns = [], []
+        for lk in linkages:
+            q0 = torch.tensor([self.desc.joints[n].standing_offset_rad for n in lk.joints], dtype=torch.float64)
+            jac = self.desc.ankle_transmission(lk.side, dtype=torch.float64).jacobian(q0)
+            rows.append(torch.linalg.inv(jac)[0])
+            columns.append(jac[:, 0])
+        shape = (a, 2)
+        self._pitch_row = (torch.stack(rows) if a else torch.zeros(shape, dtype=torch.float64)).to(dev, torch.float32)
+        self._pitch_column = (torch.stack(columns) if a else torch.zeros(shape, dtype=torch.float64)).to(dev, torch.float32)
+        self._pitch_cols = torch.tensor([[cranks.index(lk.upper), cranks.index(lk.lower)] for lk in linkages],
+                                        device=dev, dtype=torch.long).reshape(shape)
+        self._pitch_sign = torch.tensor([[float(self.desc.drives[lk.upper].sign), float(self.desc.drives[lk.lower].sign)]
+                                         for lk in linkages], device=dev).reshape(shape)
+        self._pitch_play_nominal = nominal("ankle_compliance", self.pitch_joints, "pitch_play_rad").expand(e, -1).clone()
+        self.pitch_play_rad = self._pitch_play_nominal.clone()
+        self._pitch_on = bool((self._pitch_play_nominal > 0).any())
+        if self._pitch_on and bool((self._play_nominal[:, len(self.give_ids):] > 0).any()):
+            raise ValueError("physics.ankle_compliance.pitch_play_rad and play_rad drive the same springs' targets: use one")
 
     def _play_nominal_by_param(self) -> dict[str, torch.Tensor]:
         """The nominal play per randomizable parameter ``[E, G]`` and ``[E, C]``."""
         columns = getattr(self, "_play_columns", {})  # a plant without give or springs (a test's recorder) has none
-        return {name: self._play_nominal[:, a:b].clone() for name, (a, b) in columns.items() if b > a}
+        out = {name: self._play_nominal[:, a:b].clone() for name, (a, b) in columns.items() if b > a}
+        if len(self.pitch_joints):
+            out["ankle_pitch_play"] = self._pitch_play_nominal.clone()
+        return out
 
     def _link_offset(self) -> torch.Tensor | None:
         """The link's angle past the drive's reading, drive frame ``[E, D]`` (zero for drives without give), when the
@@ -558,20 +616,31 @@ class RobotPlant:
         from humanoid_sim.transmissions.compliance import link_offset
 
         self._link.zero_()
-        self._link[:, self._link_drive] = link_offset(self._link_sign, self.robot.data.joint_pos.torch[:, self.lash_ids])
+        self._link[:, self._link_drive] = (link_offset(self._link_sign, self.robot.data.joint_pos.torch[:, self.lash_ids])
+                                           * self._link_closes)
         return self._link
 
     def _lash_targets(self) -> None:
         """The give joints' and crank springs' PD targets for the coming step, from the link's state: the play's clip
-        (:func:`~humanoid_sim.transmissions.compliance.lash_target`), written into the step's targets."""
+        (:func:`~humanoid_sim.transmissions.compliance.lash_target`), written into the step's targets; then the crank
+        springs of an ankle with pitch play get theirs from the foot's pitch
+        (:func:`~humanoid_sim.transmissions.compliance.pitch_lash_target`)."""
         if not len(self.lash_ids) or not self._has_play:
             return
-        from humanoid_sim.transmissions.compliance import lash_target
+        from humanoid_sim.transmissions.compliance import lash_target, pitch_lash_target
 
         data = self.robot.data
         self._targets[:, self.lash_ids] = lash_target(
             data.joint_pos.torch[:, self.lash_ids], data.joint_vel.torch[:, self.lash_ids], self.play_rad,
             self._lash_dt_s).to(self._targets.dtype)
+        if self._pitch_on:
+            cols, sign = self._pitch_cols, self._pitch_sign
+            theta = data.joint_pos.torch[:, self.spring_ids][:, cols] * sign  # [E, A, 2], the drive frame
+            rate = data.joint_vel.torch[:, self.spring_ids][:, cols] * sign
+            target = pitch_lash_target(self._pitch_row, self._pitch_column, theta, rate, self.pitch_play_rad,
+                                       self._lash_dt_s) * sign
+            self._targets[:, self.spring_ids[cols].reshape(-1)] = target.reshape(self.num_envs, -1).to(
+                self._targets.dtype)
 
     def attach_log(self, log) -> None:
         """Log signals into ``log`` (a :class:`~humanoid_sim.signals.log.SignalLog`) from now on."""

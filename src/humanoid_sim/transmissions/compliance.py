@@ -47,11 +47,25 @@ add a drag of ``k Δt`` instead (:func:`lash_drag`). Statics: a load ``τ`` held
 ``τ / k + b sign(τ)``, and none when it is zero (:func:`give_deflection`). Damping acts across the gap too (a viscous
 term of the gears), which the fits do not separate from the spring's.
 
+Pitch lash. The play of an ankle is in the foot's pitch alone: the roll behaves as a plain spring. A lash on each crank
+spring (above) cannot do that, since the two cranks turn together for a roll and against each other for a pitch, so
+each gap would open for both. Pitch lash puts one gap of half width ``P`` (rad, the foot's pitch) on the ankle: with
+``s`` the two springs' angles in the drive frame (:func:`link_offset`), the pitch the springs allow the foot is
+``δp = (J⁻¹ s)[pitch]``, and the plant moves both targets to ``J[:, pitch] · clip(δp, -P, P)``, the springs'
+rest point along the pitch mode, the roll mode relaxed to zero (:func:`pitch_lash_target`). Inside the gap the
+springs then resist the roll alone; beyond it, the pitch from the gap's edge, so the foot's statics under a pitch torque
+``τ`` are ``τ / k_pitch + P sign(τ)``, with ``k_pitch = (Jᵀ K J)[pitch, pitch]``. ``J`` is the Jacobian at the standing
+pose, fixed. It is exact for the two springs of an ankle at one stiffness. With the cranks not closing on the link
+(``physics.link_feedback`` off for ``ankle_compliance``) the drive's reading, and so the policy's, is the springs'
+drive side: it does not see the play or the compliance, the foot does, as with the V1's rods, ball joints and foot,
+which sit behind the crank encoders.
+
 Closing the drive on the link. The robot's drive measures the link (its joint encoder) for the P term and the motor
 for the D term. With ``physics.link_feedback`` the plant does the same: the drive's position, as the bank regulates
 on it and as the policy reads it, is the link's (the drive side plus the give or crank spring angle, drive frame,
 :func:`link_offset`), and its velocity stays the drive side's. Off, the drive regulates and reports the drive side,
-and the link sags behind it unobserved.
+and the link sags behind it unobserved. The knob may be set for the give and for the crank springs apart
+(``{joint_give: bool, ankle_compliance: bool}``).
 """
 
 from __future__ import annotations
@@ -119,6 +133,21 @@ def lash_target(theta: torch.Tensor, theta_dot: torch.Tensor, play: torch.Tensor
     the drive's reading, ``θ̇`` its rate, ``b`` the half play and ``Δt`` the physics step. The joint's PD then holds
     ``-k (θ - t)``: the spring of :func:`lash_torque` to within the extrapolation."""
     return torch.maximum(torch.minimum(theta + theta_dot * dt_s, play), -play)
+
+
+def pitch_deflection(pitch_row: torch.Tensor, spring: torch.Tensor) -> torch.Tensor:
+    """The foot's pitch ``δp`` (rad) the springs' angles allow: ``(J⁻¹ s)[pitch]``, from the pitch row of ``J⁻¹``
+    ``[..., 2]`` and the two springs' angles ``s`` ``[..., 2]`` in the drive frame."""
+    return (pitch_row * spring).sum(-1)
+
+
+def pitch_lash_target(pitch_row: torch.Tensor, pitch_column: torch.Tensor, spring: torch.Tensor,
+                      spring_rate: torch.Tensor, play: torch.Tensor, dt_s: float) -> torch.Tensor:
+    """The two springs' PD targets (rad, drive frame ``[..., 2]``) for the next step with a gap of half width ``P`` in
+    the foot's pitch: ``J[:, pitch] · clip(δp + δṗ Δt, -P, P)``, with ``δp`` the pitch the springs allow
+    (:func:`pitch_deflection`), ``pitch_column`` the pitch column of ``J`` ``[..., 2]`` and ``play`` ``[...]``."""
+    ahead = pitch_deflection(pitch_row, spring) + pitch_deflection(pitch_row, spring_rate) * dt_s
+    return pitch_column * torch.maximum(torch.minimum(ahead, play), -play).unsqueeze(-1)
 
 
 def lash_torque(theta: torch.Tensor, theta_dot: torch.Tensor, stiffness: torch.Tensor, damping: torch.Tensor,
