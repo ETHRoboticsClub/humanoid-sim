@@ -88,9 +88,17 @@ PARAMS: dict[str, Param] = {
     "ankle_pitch_play": Param("device", "ankle", unit="rad",
                               doc="ankle linkage compliance: half width of the play in the foot's pitch, per ankle "
                                   "(its pitch hinge; an asset built with ankle compliance): the crank springs of an "
-                                  "ankle act on the foot's pitch only beyond it, on its roll always. Not negative, "
-                                  "redrawn at reset. Nominal: the profile's physics.ankle_compliance.pitch_play_rad, "
-                                  "else none"),
+                                  "ankle act on the foot's pitch only beyond it. Not negative, redrawn at reset. "
+                                  "Nominal: the profile's physics.ankle_compliance.pitch_play_rad, else none"),
+    "ankle_pitch_stiffness": Param("device", "ankle", unit="N m/rad",
+                                   doc="ankle linkage compliance: the foot's pitch stiffness beyond the play, per ankle "
+                                       "(an asset built with ankle compliance; at most the springs' own, capped); "
+                                       "positive, redrawn at reset. Nominal: the profile's "
+                                       "physics.ankle_compliance.pitch_stiffness_nm_per_rad (required to randomize it)"),
+    "ankle_roll_stiffness": Param("device", "ankle", unit="N m/rad",
+                                  doc="ankle linkage compliance: the foot's roll stiffness, per ankle; as the pitch's. "
+                                      "Nominal: the profile's physics.ankle_compliance.roll_stiffness_nm_per_rad "
+                                      "(required to randomize it)"),
     "drive_stiffness": Param("device", "drive", doc="drive's realized P gain over the demanded one"),
     "drive_damping": Param("device", "drive", doc="drive's realized D gain over the demanded one"),
     "torque_limit": Param("device", "drive", doc="scale of the torque-speed envelope and torque cap"),

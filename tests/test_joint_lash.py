@@ -188,7 +188,8 @@ class _Robot:
     def __init__(self, names, envs):
         self.joint_names = names
         pos, vel = torch.zeros(envs, len(names)), torch.zeros(envs, len(names))
-        self.data = SimpleNamespace(joint_pos=SimpleNamespace(torch=pos), joint_vel=SimpleNamespace(torch=vel))
+        self.data = SimpleNamespace(joint_pos=SimpleNamespace(torch=pos), joint_vel=SimpleNamespace(torch=vel),
+                                    joint_stiffness=SimpleNamespace(torch=torch.full((envs, len(names)), 1000.0)))
 
 
 def _plant(desc, envs=3, physics=None):

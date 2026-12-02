@@ -47,18 +47,21 @@ add a drag of ``k Δt`` instead (:func:`lash_drag`). Statics: a load ``τ`` held
 ``τ / k + b sign(τ)``, and none when it is zero (:func:`give_deflection`). Damping acts across the gap too (a viscous
 term of the gears), which the fits do not separate from the spring's.
 
-Pitch lash. The play of an ankle is in the foot's pitch alone: the roll behaves as a plain spring. A lash on each crank
-spring (above) cannot do that, since the two cranks turn together for a roll and against each other for a pitch, so
-each gap would open for both. Pitch lash puts one gap of half width ``P`` (rad, the foot's pitch) on the ankle: with
-``s`` the two springs' angles in the drive frame (:func:`link_offset`), the pitch the springs allow the foot is
-``δp = (J⁻¹ s)[pitch]``, and the plant moves both targets to ``J[:, pitch] · clip(δp, -P, P)``, the springs'
-rest point along the pitch mode, the roll mode relaxed to zero (:func:`pitch_lash_target`). Inside the gap the
-springs then resist the roll alone; beyond it, the pitch from the gap's edge, so the foot's statics under a pitch torque
-``τ`` are ``τ / k_pitch + P sign(τ)``, with ``k_pitch = (Jᵀ K J)[pitch, pitch]``. ``J`` is the Jacobian at the standing
-pose, fixed. It is exact for the two springs of an ankle at one stiffness. With the cranks not closing on the link
-(``physics.link_feedback`` off for ``ankle_compliance``) the drive's reading, and so the policy's, is the springs'
-drive side: it does not see the play or the compliance, the foot does, as with the V1's rods, ball joints and foot,
-which sit behind the crank encoders.
+Pitch lash and the ankle's modes. The play of an ankle is in the foot's pitch alone: the roll behaves as a plain spring.
+A lash on each crank spring (above) cannot do that, since the two cranks turn together for a roll and against each other for a
+pitch, so each crank's gap would open for both. Two equal springs also tie the foot's pitch and roll stiffness together by the
+linkage's geometry (``(Jᵀ K J)`` diagonal, pitch over roll about 0.83). The plant therefore sets the springs' targets from the
+foot's own pitch and roll. With ``s`` the two springs' angles in the drive frame (:func:`link_offset`), the foot's pitch and
+roll they allow are ``δ = J⁻¹ s`` (:func:`mode_deflection`), and the targets go to ``J (δ - β (δ - edge))``
+(:func:`ankle_mode_target`): ``edge`` is the pitch clipped to a gap of half width ``P`` and the roll at zero, and ``β`` the
+share of the springs' stiffness left in each mode, so the foot's stiffness is ``β_pitch (Jᵀ K J)[pitch, pitch]`` beyond the
+gap in pitch and ``β_roll (Jᵀ K J)[roll, roll]`` in roll. The springs are made stiff enough for the stiffer of the two, so a
+softer mode has a share below 1; each share is the mode's wanted stiffness over what the springs give, capped at 1. ``J`` is
+the Jacobian at the standing pose, fixed; the springs of an ankle must share their stiffness. The part of a mode the target
+follows adds ``k Δt²`` of inertia about it, as in a lash. With the cranks not closing on the link
+(``physics.link_feedback`` off for ``ankle_compliance``) the drive's reading, and so the policy's, is the springs' drive side:
+it does not see the play or the compliance, the foot does, as with the V1's rods, ball joints and foot, which sit behind the
+crank encoders.
 
 Closing the drive on the link. The robot's drive measures the link (its joint encoder) for the P term and the motor
 for the D term. With ``physics.link_feedback`` the plant does the same: the drive's position, as the bank regulates
@@ -135,19 +138,23 @@ def lash_target(theta: torch.Tensor, theta_dot: torch.Tensor, play: torch.Tensor
     return torch.maximum(torch.minimum(theta + theta_dot * dt_s, play), -play)
 
 
-def pitch_deflection(pitch_row: torch.Tensor, spring: torch.Tensor) -> torch.Tensor:
-    """The foot's pitch ``δp`` (rad) the springs' angles allow: ``(J⁻¹ s)[pitch]``, from the pitch row of ``J⁻¹``
-    ``[..., 2]`` and the two springs' angles ``s`` ``[..., 2]`` in the drive frame."""
-    return (pitch_row * spring).sum(-1)
+def mode_deflection(rows: torch.Tensor, spring: torch.Tensor) -> torch.Tensor:
+    """The foot's pitch and roll ``δq = J⁻¹ s`` (rad) the springs' angles allow: ``rows`` is ``J⁻¹`` ``[..., 2, 2]`` (pitch
+    row, roll row) and ``spring`` the two springs' angles ``s`` ``[..., 2]`` in the drive frame."""
+    return (rows * spring.unsqueeze(-2)).sum(-1)
 
 
-def pitch_lash_target(pitch_row: torch.Tensor, pitch_column: torch.Tensor, spring: torch.Tensor,
-                      spring_rate: torch.Tensor, play: torch.Tensor, dt_s: float) -> torch.Tensor:
-    """The two springs' PD targets (rad, drive frame ``[..., 2]``) for the next step with a gap of half width ``P`` in
-    the foot's pitch: ``J[:, pitch] · clip(δp + δṗ Δt, -P, P)``, with ``δp`` the pitch the springs allow
-    (:func:`pitch_deflection`), ``pitch_column`` the pitch column of ``J`` ``[..., 2]`` and ``play`` ``[...]``."""
-    ahead = pitch_deflection(pitch_row, spring) + pitch_deflection(pitch_row, spring_rate) * dt_s
-    return pitch_column * torch.maximum(torch.minimum(ahead, play), -play).unsqueeze(-1)
+def ankle_mode_target(rows: torch.Tensor, columns: torch.Tensor, spring: torch.Tensor, spring_rate: torch.Tensor,
+                      play: torch.Tensor, share: torch.Tensor, dt_s: float) -> torch.Tensor:
+    """The two springs' PD targets (rad, drive frame ``[..., 2]``) for the next step of an ankle with a gap of half width
+    ``P`` in the foot's pitch and the springs' stiffness shared out over the two modes: with ``δ = δq + δq̇ Δt`` the pitch
+    and roll the springs are about to allow, the rest point is ``J (δ - share (δ - edge))``, ``edge = (clip(δ_pitch, -P, P),
+    0)``. A share of 1 in a mode leaves the springs' whole stiffness in it, a share ``β`` makes the foot's stiffness in that
+    mode ``β (Jᵀ K J)`` there, 0 none. ``columns`` is ``J`` ``[..., 2 (crank), 2 (pitch, roll)]``, ``share`` ``[..., 2]``
+    (pitch, roll), ``play`` ``[...]``."""
+    ahead = mode_deflection(rows, spring + spring_rate * dt_s)
+    edge = torch.stack([torch.maximum(torch.minimum(ahead[..., 0], play), -play), torch.zeros_like(ahead[..., 1])], -1)
+    return (columns * (ahead - share * (ahead - edge)).unsqueeze(-2)).sum(-1)
 
 
 def lash_torque(theta: torch.Tensor, theta_dot: torch.Tensor, stiffness: torch.Tensor, damping: torch.Tensor,

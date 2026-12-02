@@ -1,8 +1,8 @@
-"""Pitch lash on the crank springs, on Kamino at the training plant's 5 ms step: the foot plays in its pitch by the gap and
-then deflects by the spring, deflects in its roll by the spring alone, and with the cranks not closing on the link the drive's
-readings do not see any of it while the foot does; both feet on the floor, a load that goes from one way to the other moves the
-side with the larger play further (the signature measured on the V1's structure); and the plant stays stable at the ends of the
-ranges under a shaking load.
+"""The ankle's modes on the crank springs, on Kamino at the training plant's 5 ms step: the foot's pitch is a spring of its own
+stiffness beyond a small gap and its roll a spring of its own, whatever the two cranks' springs would tie them to; with the
+cranks not closing on the link the drive's readings do not see any of it while the foot does; both feet on the floor, a load
+that goes from one way to the other gives the softer ankle (the left, 76 against 190 N m/rad) the larger tilt; and the plant stays
+stable at the ends of the ranges under a shaking load.
 
 The first two hang the V1 by its base without gravity, hold the cranks with their drives' baseline PD and put a static torque on
 the ankle hinges with the hinges' Coulomb friction all but removed. The foot's deflection is its hinge angles less the pose the
@@ -17,12 +17,13 @@ from conftest import built_usd
 from humanoid_sim.devices.demand import DriveDemand
 
 PERIOD_NS = 5_000_000  # the training plant's Kamino step
-PLAY = {"l": 0.030, "r": 0.008}  # test inputs: the half play of each ankle's pitch, rad
+PLAY = {"l": 0.0025, "r": 0.0025}  # test inputs: the half play of each ankle's pitch, rad
+PITCH = {"l": 76.0, "r": 190.0}  # test inputs: each ankle's pitch stiffness beyond the play, N m/rad
 ROLL = {"l": 455.0, "r": 260.0}  # test inputs: each ankle's roll stiffness, N m/rad
 DAMPING = 0.5  # test input: the springs' damping, N m s/rad
 # Hinge torques (pitch, roll), N m, the same on both ankles: none, toes up, toes down, roll one way, roll the other.
-LOAD = 4.0  # test input: the pitch torque on each ankle hinge of the floor check, N m, each way (a change of 8 N m)
-LOADS = ((0.0, 0.0), (8.0, 0.0), (-8.0, 0.0), (0.0, 5.0), (0.0, -5.0))
+LOAD = 2.0  # test input: the pitch torque on each ankle hinge of the floor check, N m, each way (a change of 4 N m)
+LOADS = ((0.0, 0.0), (4.0, 0.0), (-4.0, 0.0), (0.0, 5.0), (0.0, -5.0))
 
 
 @pytest.fixture(autouse=True)
@@ -41,20 +42,23 @@ def _cuda():
 
 
 def _gains(desc):
-    """The cranks' equal stiffness per ankle for ``ROLL``, by crank drive (the roll diagonal of J^T K J at the standing pose)."""
+    """The cranks' equal stiffness per ankle, by crank drive: the stiffer of the two modes' wanted stiffness over the squares of
+    J's columns at the standing pose, with 5 % to spare (the springs' own caps the modes)."""
     out = {}
     for lk in desc.linkages:
         q = torch.tensor([desc.joints[n].standing_offset_rad for n in lk.joints], dtype=torch.float64)
         jac = desc.ankle_transmission(lk.side, dtype=torch.float64).jacobian(q)
-        out[lk.upper] = out[lk.lower] = ROLL[lk.side] / float(jac[:, 1].square().sum())
+        wanted = max(1.3 * PITCH[lk.side] / float(jac[:, 0].square().sum()), 1.3 * ROLL[lk.side] / float(jac[:, 1].square().sum()))
+        out[lk.upper] = out[lk.lower] = 1.05 * wanted
     return out
 
 
 def _knobs(desc, link_feedback):
-    play = {lk.joints[0]: PLAY[lk.side] for lk in desc.linkages}
+    by_hinge = lambda table: {lk.joints[0]: table[lk.side] for lk in desc.linkages}  # noqa: E731
     spawn = {"ankle_compliance": {"stiffness_nm_per_rad": _gains(desc), "damping_nm_s_per_rad": DAMPING},
              "period_ns": PERIOD_NS}
-    knobs = {"ankle_compliance": {**spawn["ankle_compliance"], "pitch_play_rad": play},
+    knobs = {"ankle_compliance": {**spawn["ankle_compliance"], "pitch_play_rad": by_hinge(PLAY),
+                                  "pitch_stiffness_nm_per_rad": by_hinge(PITCH), "roll_stiffness_nm_per_rad": by_hinge(ROLL)},
              "link_feedback": link_feedback, "period_ns": PERIOD_NS}
     return spawn, knobs
 
@@ -130,25 +134,20 @@ def _per_side(state):
 @pytest.mark.physics
 def test_the_foot_plays_in_pitch_and_is_a_spring_in_roll_and_the_readings_see_neither():
     _cuda()
-    from humanoid_sim.transmissions.compliance import foot_compliance
-
     state = _hang({"ankle_compliance": False})
     assert state["truth"].joint_vel.abs().max() < 0.05, "not settled"
     for side in _per_side(state):
-        play = PLAY[side["side"]]
-        c = foot_compliance(side["jac"], side["k"])  # the springs' statics, no gap
-        spring = (c @ side["load"].unsqueeze(-1)).squeeze(-1)
-        gap = torch.stack([play * torch.sign(side["load"][:, 0]), torch.zeros_like(side["load"][:, 0])], 1)
-        expected = spring + gap  # the pitch gap is taken up first, the roll has none
+        play, kp, kr = PLAY[side["side"]], PITCH[side["side"]], ROLL[side["side"]]
+        load = side["load"]
         d = side["deflection"]
         assert d[0].abs().max() < 1e-3  # no load, no deflection
-        # the pitch: the gap's edge plus the spring beyond it; the roll: the spring alone, whichever way it is loaded
-        torch.testing.assert_close(d[1:3, 0], expected[1:3, 0], rtol=0.1, atol=2e-3)
-        torch.testing.assert_close(d[3:, 1], expected[3:, 1], rtol=0.1, atol=2e-3)
-        # No play in the roll: loaded in roll alone the foot's roll is the spring's, and its pitch, free inside the gap, stays
-        # inside it (a roll load puts next to no torque on the pitch); a pitch load puts the roll within a few mrad.
-        assert d[3:, 0].abs().max() < play + 1e-3 and d[1:3, 1].abs().max() < 4e-3
-        assert d[1:3, 0].abs().min() > 0.9 * play  # the pitch played by the whole gap and more
+        # the pitch: the gap's edge plus the pitch spring beyond it; the roll: its own spring, whichever way it is loaded
+        torch.testing.assert_close(d[1:3, 0], load[1:3, 0] / kp + play * torch.sign(load[1:3, 0]), rtol=0.15, atol=3e-3)
+        torch.testing.assert_close(d[3:, 1], load[3:, 1] / kr, rtol=0.15, atol=2e-3)
+        # no play in the roll, and a roll load puts next to no torque on the pitch, which stays inside its gap; a pitch load
+        # puts the roll within a few mrad
+        assert d[3:, 0].abs().max() < play + 2e-3 and d[1:3, 1].abs().max() < 5e-3
+        assert (d[1:3, 0].abs() > 0.5 * abs(float(load[1, 0])) / kp).all()
     # Closing on the link instead (the lash plant's cranks): the drive reports the springs' far side, so the foot is where the
     # readings put it although the springs are deflected by the play and the load: the readings do see it.
     seen = _hang({"ankle_compliance": True})
@@ -159,21 +158,24 @@ def test_the_foot_plays_in_pitch_and_is_a_spring_in_roll_and_the_readings_see_ne
 
 
 @pytest.mark.physics
-def test_the_pitch_play_is_randomized_per_ankle_and_reaches_the_foot():
+def test_the_modes_are_randomized_per_ankle_and_reach_the_foot():
     _cuda()
     from humanoid_sim.randomization import ParamSpec
 
-    specs = [ParamSpec("ankle_pitch_play", "discrete_uniform", (0.0, 1.5), "scale", quantum=0.75)]
-    state = _hang({"ankle_compliance": False}, loads=((8.0, 0.0),) * 9, specs=specs, steps=800)
+    specs = [ParamSpec("ankle_pitch_stiffness", "discrete_uniform", (0.7, 1.3), "scale", quantum=0.6),
+             ParamSpec("ankle_roll_stiffness", "discrete_uniform", (0.7, 1.3), "scale", quantum=0.6),
+             ParamSpec("ankle_pitch_play", "discrete_uniform", (0.0, 2.0), "scale", quantum=1.0)]
+    state = _hang({"ankle_compliance": False}, loads=((4.0, 5.0),) * 12, specs=specs, steps=800)
     plant = state["plant"]
-    play = plant.params()["ankle_pitch_play"]
-    torch.testing.assert_close(plant.pitch_play_rad, play)
-    assert {round(float(x) / PLAY["l"], 2) for x in play[:, 0]} <= {0.0, 0.75, 1.5} and len(play[:, 0].unique()) >= 2
-    for k, side in enumerate(_per_side(state)):  # the foot's pitch deflection rises with the play, one for one
-        base = PLAY[side["side"]]
-        spring = (side["load"][:, 0] / (side["k"].sum(1) * side["jac"][:, :, 0].square().mean(1))).abs()
-        torch.testing.assert_close(side["deflection"][:, 0], play[:, k].double() + spring, rtol=0.15, atol=3e-3)
-        assert float(play[:, k].max()) <= 1.5 * base + 1e-9
+    params = plant.params()
+    torch.testing.assert_close(plant.mode_stiffness[:, :, 0], params["ankle_pitch_stiffness"])
+    assert len(params["ankle_pitch_stiffness"][:, 0].unique()) >= 2 and len(params["ankle_pitch_play"][:, 0].unique()) >= 2
+    for k, side in enumerate(_per_side(state)):  # the foot's pitch and roll deflections follow each env's own draw
+        load = side["load"]
+        want_pitch = load[:, 0] / params["ankle_pitch_stiffness"][:, k].double() + params["ankle_pitch_play"][:, k].double()
+        want_roll = load[:, 1] / params["ankle_roll_stiffness"][:, k].double()
+        torch.testing.assert_close(side["deflection"][:, 0], want_pitch, rtol=0.15, atol=3e-3)
+        torch.testing.assert_close(side["deflection"][:, 1], want_roll, rtol=0.15, atol=3e-3)
 
 
 @pytest.mark.physics
@@ -183,16 +185,15 @@ def test_the_plant_stays_stable_at_the_ends_of_the_ranges_under_a_shaking_load_a
     _cuda()
     from humanoid_sim.randomization import ParamSpec
 
-    gains = _gains(sim_desc())
-    low, high = 0.7 * min(gains.values()), 1.3 * max(gains.values())
-    specs = [ParamSpec("ankle_spring_stiffness", "discrete_uniform", (low, high), "set", quantum=high - low),
-             ParamSpec("ankle_pitch_play", "discrete_uniform", (0.0, 1.5), "scale", quantum=1.5),
+    specs = [ParamSpec("ankle_pitch_stiffness", "discrete_uniform", (0.7, 1.3), "scale", quantum=0.6),
+             ParamSpec("ankle_roll_stiffness", "discrete_uniform", (0.7, 1.3), "scale", quantum=0.6),
+             ParamSpec("ankle_pitch_play", "discrete_uniform", (0.0, 2.0), "scale", quantum=2.0),
              ParamSpec("ankle_spring_damping", "discrete_uniform", (0.05, 1.0), "set", quantum=0.95)]
     state = _hang({"ankle_compliance": False}, loads=((10.0, 4.0),) * 16, steps=800, specs=specs,
                   gravity=(0.0, 0.0, -9.81), shake_hz=8.0)
     plant, series = state["plant"], state["series"]
-    stiffness = plant.params()["ankle_spring_stiffness"]
-    assert len({round(float(k), 1) for k in stiffness.flatten()}) >= 2  # both ends of each ankle's range
+    stiffness = plant.params()["ankle_pitch_stiffness"]
+    assert len({round(float(k), 1) for k in stiffness.flatten()}) >= 3  # both ends of each ankle's range
     assert torch.isfinite(series).all() and torch.isfinite(state["truth"].joint_pos).all()
     spring, qd = series[..., :4], series[..., 4:]
     assert spring.abs().max() < 0.4 and qd.abs().max() < 50.0
@@ -203,13 +204,12 @@ def test_both_feet_on_the_floor_a_load_the_other_way_tilts_the_side_with_more_pl
     """The structure's signature: with both feet flat on the floor, a load taken from one way to the other (a pitch torque on
     both ankle hinges, ``LOAD`` N m each way; the floor takes it as the foot's moment, the springs as the shank's) moves each
     ankle's unobserved tilt (the foot's deflection past the pose the cranks' readings imply: what the torso's IMU shows beyond
-    the joint encoders' forward kinematics on that chain) by the gap crossed plus the spring's share, so the left ankle (half
-    play 30 mrad) tilts further than the right (8 mrad)."""
+    the joint encoders' forward kinematics on that chain) by the small gap and the pitch spring beyond it, so the left ankle (76
+    N m/rad) tilts about twice as far as the right (190)."""
     _cuda()
     from humanoid_sim.model.poses import initial_pose
     from humanoid_sim.sim import SimCore
     from humanoid_sim.train.plant import RobotPlant, TrainPlantCfg
-    from humanoid_sim.transmissions.compliance import foot_compliance
 
     desc = sim_desc()
     usd = built_usd("ethrc_v1", ankle_compliance=True)
@@ -242,8 +242,8 @@ def test_both_feet_on_the_floor_a_load_the_other_way_tilts_the_side_with_more_pl
                 tau_d = state["truth"].drive.applied_torque_nm[:, drives].double()
                 tau = -(side["jac"].transpose(-1, -2) @ tau_d.unsqueeze(-1)).squeeze(-1)  # the hinges' load the cranks hold
                 gap = torch.stack([PLAY[side["side"]] * torch.sign(tau[:, 0]), torch.zeros_like(tau[:, 0])], 1)
-                expected = (foot_compliance(side["jac"], side["k"]) @ tau.unsqueeze(-1)).squeeze(-1) + gap
-                out[side["side"]] = {"tilt": side["deflection"][:, 0], "torque": tau[:, 0], "expected": expected[:, 0]}
+                expected = tau[:, 0] / PITCH[side["side"]] + gap[:, 0]
+                out[side["side"]] = {"tilt": side["deflection"][:, 0], "torque": tau[:, 0], "expected": expected}
             return out
 
         back, forward = settle(-LOAD), settle(LOAD)
@@ -258,6 +258,8 @@ def test_both_feet_on_the_floor_a_load_the_other_way_tilts_the_side_with_more_pl
             assert (moved[s] > 1.6 * PLAY[s]).all()  # at least most of the gap's width, crossed
         print(f"[floor] the left ankle tilts {float((moved['l'] - moved['r']).mean()) * 57.2958:.2f} deg more than the right "
               f"(left {float(moved['l'].mean()) * 57.2958:.2f}, right {float(moved['r'].mean()) * 57.2958:.2f} deg)")
-        assert (moved["l"] > moved["r"] + 0.5 * (PLAY["l"] - PLAY["r"])).all()
+        ratio = moved["l"] / moved["r"]
+        print(f"[floor] left over right: {ratio.tolist()} (the pitch stiffnesses' ratio {PITCH['r'] / PITCH['l']:.2f})")
+        assert ((ratio > 1.8) & (ratio < 3.2)).all()  # about twice the forward give on the left
     finally:
         sim.close()

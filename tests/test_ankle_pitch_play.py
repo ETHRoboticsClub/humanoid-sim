@@ -35,10 +35,11 @@ def _foot_torque(jac, spring, target):
     return -K * (jac.transpose(-1, -2) @ (spring - target).unsqueeze(-1)).squeeze(-1)
 
 
-def _targets(jac, spring, play):
-    row, column = torch.linalg.inv(jac)[0], jac[:, 0]
-    zero = torch.zeros_like(spring)
-    return compliance.pitch_lash_target(row, column, spring, zero, torch.tensor(play, dtype=torch.float64), DT)
+def _targets(jac, spring, play, share=(1.0, 1.0), rate=None):
+    rows = torch.linalg.inv(jac)
+    rate = torch.zeros_like(spring) if rate is None else rate
+    return compliance.ankle_mode_target(rows, jac, spring, rate, torch.tensor(play, dtype=torch.float64),
+                                        torch.tensor(share, dtype=torch.float64), DT)
 
 
 # -- the equations ------------------------------------------------------------------------------------------------
@@ -66,24 +67,38 @@ def test_inside_the_gap_the_springs_resist_the_roll_alone_and_beyond_it_the_pitc
     assert k_roll == pytest.approx(K * float((jac[:, 1] ** 2).sum()))
 
 
-def test_the_target_looks_ahead_and_is_the_pitch_mode_only(desc):
+def test_the_shares_scale_each_modes_stiffness_and_the_play_stays_in_the_pitch(desc):
     jac = _jacobian(desc, "l")
-    row, column = torch.linalg.inv(jac)[0], jac[:, 0]
-    play = torch.tensor(0.03, dtype=torch.float64)
+    stiffness = compliance.foot_stiffness(jac, torch.full((2,), K, dtype=torch.float64))
+    share = (0.2, 0.55)  # a pitch softer than the roll by more than the springs' geometry gives
+    for pitch, roll in ((0.0, 0.03), (0.01, 0.0), (0.06, -0.02), (-0.07, 0.04)):
+        q = torch.tensor([pitch, roll], dtype=torch.float64)
+        spring = jac @ q
+        tau = _foot_torque(jac, spring, _targets(jac, spring, 0.002, share))
+        edge = max(-0.002, min(0.002, pitch))
+        assert float(tau[0]) == pytest.approx(float(-share[0] * stiffness[0, 0] * (pitch - edge)), rel=0.02, abs=0.05)
+        assert float(tau[1]) == pytest.approx(float(-share[1] * stiffness[1, 1] * roll), rel=0.02, abs=0.05)
+
+
+def test_the_target_looks_ahead_and_a_share_of_one_is_the_pitch_gap_alone(desc):
+    jac = _jacobian(desc, "l")
+    play = 0.03
     spring = jac @ torch.tensor([0.028, 0.01], dtype=torch.float64)
     rate = jac @ torch.tensor([0.5, 0.0], dtype=torch.float64)  # the pitch rising, 2.5 mrad in a step
-    target = compliance.pitch_lash_target(row, column, spring, rate, play, DT)
-    torch.testing.assert_close(target, column * 0.03)  # 28 mrad + 2.5 mrad is past the edge: held at it, the roll relaxed
-    slow = compliance.pitch_lash_target(row, column, spring, rate * 0.2, play, DT)  # 28.5 mrad: still inside
-    torch.testing.assert_close(slow, column * 0.0285)
-    none = compliance.pitch_lash_target(row, column, spring, rate, torch.tensor(0.0, dtype=torch.float64), DT)
-    torch.testing.assert_close(none, torch.zeros_like(none))  # no play: the springs rest at zero as before
+    target = _targets(jac, spring, play, rate=rate)
+    torch.testing.assert_close(target, jac[:, 0] * 0.03)  # 28 + 2.5 mrad is past the edge: held at it, the roll relaxed
+    slow = _targets(jac, spring, play, rate=rate * 0.2)  # 28.5 mrad: still inside
+    torch.testing.assert_close(slow, jac[:, 0] * 0.0285)
+    none = _targets(jac, spring, 0.0)
+    torch.testing.assert_close(none, torch.zeros_like(none))  # no play, the whole spring: the rest point is zero
+    free = _targets(jac, spring, play, share=(0.0, 0.0))
+    torch.testing.assert_close(free, spring)  # no share: the springs follow, no force
 
 
 # -- the plant's pieces -------------------------------------------------------------------------------------------
 
-def _pitch_plant(desc, envs=3, link=None, play=GAP):
-    physics = {"ankle_compliance": {"pitch_play_rad": play}}
+def _pitch_plant(desc, envs=3, link=None, play=GAP, **knobs):
+    physics = {"ankle_compliance": {"pitch_play_rad": play, **knobs}}
     if link is not None:
         physics["link_feedback"] = link
     return _plant(desc, envs=envs, physics=physics)
@@ -115,6 +130,37 @@ def test_the_plants_targets_carry_the_pitch_play_per_ankle(desc):
     others = torch.ones(len(names), dtype=torch.bool)
     others[p.spring_ids] = False
     assert float(p._targets[:, others].abs().max()) == 0.0  # nothing else is moved
+
+
+def test_the_stiffness_shares_follow_the_wanted_foot_stiffness_over_the_springs(desc):
+    stiff = {PITCH[0]: 76.0, PITCH[1]: 190.0}
+    roll = {PITCH[0]: 455.0, PITCH[1]: 260.0}
+    p, _ = _pitch_plant(desc, play=0.0, pitch_stiffness_nm_per_rad=stiff, roll_stiffness_nm_per_rad=roll)
+    assert p._pitch_on and torch.isfinite(p.mode_stiffness).all()
+    torch.testing.assert_close(p.mode_stiffness[0, :, 0], torch.tensor([76.0, 190.0]))
+    k = {"l": 300.0, "r": 200.0}  # the springs' own (solver) stiffness per side, test inputs
+    for side, lk in zip("lr", desc.linkages, strict=True):
+        for crank in (lk.upper, lk.lower):
+            p.robot.data.joint_stiffness.torch[:, p.spring_ids[p.cranks.index(crank)]] = k[lk.side]
+    p.robot.data.joint_pos.torch[:] = 0.0
+    p.robot.data.joint_vel.torch[:] = 0.0
+    for lk in desc.linkages:  # deflect the left foot in pitch only, past a zero gap: the foot torque is the wanted stiffness
+        if lk.side == "l":
+            jac = _jacobian(desc, "l").float()
+            spring = jac @ torch.tensor([0.02, 0.01])
+            for crank, angle in zip((lk.upper, lk.lower), spring, strict=True):
+                p.robot.data.joint_pos.torch[:, p.spring_ids[p.cranks.index(crank)]] = angle * float(desc.drives[crank].sign)
+    p._has_play = True
+    p._lash_targets()
+    lk = desc.linkages[0]
+    jac = _jacobian(desc, "l")
+    ids = [p.spring_ids[p.cranks.index(c)] for c in (lk.upper, lk.lower)]
+    signs = torch.tensor([float(desc.drives[c].sign) for c in (lk.upper, lk.lower)], dtype=torch.float64)
+    target = p._targets[0, ids].double() * signs
+    spring = (jac @ torch.tensor([0.02, 0.01], dtype=torch.float64))
+    tau = -300.0 * (jac.T @ (spring - target))
+    assert float(tau[0]) == pytest.approx(-76.0 * 0.02, rel=0.02)  # the foot's pitch stiffness as wanted
+    assert float(tau[1]) == pytest.approx(-455.0 * 0.01, rel=0.02)  # and its roll's
 
 
 def test_the_drive_reports_the_link_for_the_give_and_its_own_side_for_the_cranks(desc):
@@ -156,6 +202,23 @@ def test_the_pitch_play_is_randomizable_per_ankle_around_its_nominal(desc):
                                 "range": [0.5, 1.0], "op": "scale"})
     assert left.select == "ankle_dorsiflexion_l"
     assert re.fullmatch(left.select, PITCH[0]) and not re.fullmatch(left.select, PITCH[1])
+
+
+def test_the_mode_stiffness_is_randomizable_around_the_profiles_value_and_needs_it(desc):
+    stiff = {PITCH[0]: 76.0, PITCH[1]: 190.0}
+    p, _ = _pitch_plant(desc, envs=500, pitch_stiffness_nm_per_rad=stiff, roll_stiffness_nm_per_rad=455.0)
+    nominal = p._play_nominal_by_param()
+    assert set(nominal) >= {"ankle_pitch_play", "ankle_pitch_stiffness", "ankle_roll_stiffness"}
+    specs = [ParamSpec("ankle_pitch_stiffness", "uniform", (0.7, 1.3), "scale"),
+             ParamSpec("ankle_roll_stiffness", "uniform", (0.7, 1.3), "scale")]
+    r = Randomizer(specs, {k: nominal[k] for k in ("ankle_pitch_stiffness", "ankle_roll_stiffness")},
+                   {"ankle": p.pitch_joints}, num_envs=500, seed=2)
+    x = r.values["ankle_pitch_stiffness"]
+    assert float(x[:, 0].min()) >= 0.7 * 76.0 - 1e-4 and float(x[:, 1].max()) <= 1.3 * 190.0 + 1e-4
+    assert float(x[:, 1].mean()) == pytest.approx(190.0, rel=0.03)
+    assert PARAMS["ankle_pitch_stiffness"].kind == PARAMS["ankle_roll_stiffness"].kind == "device"
+    bare, _ = _pitch_plant(desc)  # no stiffness knob: nothing to randomize around, the springs' own
+    assert "ankle_pitch_stiffness" not in bare._play_nominal_by_param() and not torch.isfinite(bare.mode_stiffness).any()
 
 
 def test_pitch_play_and_the_cranks_own_play_exclude_each_other_and_none_asks_for_neither(desc):
