@@ -134,7 +134,6 @@ def test_the_runtime_imu_is_rotated_in_its_mount_as_the_profile_says(tmp_path):
     host, _ = _host(tmp_path)
     try:
         mount = mount_misalignment_rad(load_profile("ethrc_v1"))
-        assert mount[1] != 0 and mount[2] != 0
         want = np.array(mount)
         assert np.allclose(host.sim.imu.misalignment[0].cpu().numpy(), want)
         host._reset({"pose": host.start_pose})

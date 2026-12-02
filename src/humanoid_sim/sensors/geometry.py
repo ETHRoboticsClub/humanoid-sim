@@ -99,22 +99,26 @@ class Mount:
     @classmethod
     def from_description(cls, desc, sensor_link: str) -> Mount:
         if desc.usd_model is None:
-            return cls.from_urdf(desc.urdf_path, sensor_link)
+            return cls.from_urdf(desc.urdf_path, sensor_link, welded=desc.unactuated_joints)
         body, xyz, rpy = desc.usd_model.frame_mount(sensor_link)
         return cls(sensor_link, body, xyz, tuple(tuple(row) for row in rpy_matrix(*rpy)))
 
     @classmethod
-    def from_urdf(cls, urdf: str | Path, sensor_link: str, kept_links: set[str] | None = None) -> Mount:
+    def from_urdf(cls, urdf: str | Path, sensor_link: str, kept_links: set[str] | None = None,
+                  welded: frozenset[str] = frozenset()) -> Mount:
         """The pose of ``sensor_link`` in the nearest ancestor reached through a non-fixed joint (or the root), or in
-        the nearest ancestor in ``kept_links``."""
+        the nearest ancestor in ``kept_links``. A joint in ``welded`` counts as fixed at zero, as the asset builds it."""
         root = ET.parse(urdf).getroot()
         by_child = {j.find("child").get("link"): j for j in root.findall("joint")}
         if sensor_link not in by_child:
             raise ValueError(f"{Path(urdf).name}: no joint places {sensor_link!r}")
         T = np.eye(4)
         link = sensor_link
-        while link in by_child and by_child[link].get("type") == "fixed" and not (kept_links and link in kept_links
-                                                                                   and link != sensor_link):
+        def rigid(j) -> bool:
+            return j.get("type") == "fixed" or j.get("name") in welded
+
+        while link in by_child and rigid(by_child[link]) and not (kept_links and link in kept_links
+                                                                  and link != sensor_link):
             j = by_child[link]
             origin = j.find("origin")
             xyz = [float(v) for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()]

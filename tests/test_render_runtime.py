@@ -54,6 +54,7 @@ def runtime(tmp_path, monkeypatch):
 
     class Sensors:
         def __init__(self, cfg):
+            self.cfg = cfg
             self.render_ns = 33_333_333
             self.sim = SimpleNamespace(plant=SimpleNamespace(cfg=SimpleNamespace(device="cpu")))
             self.renders = 0

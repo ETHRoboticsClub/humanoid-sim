@@ -39,7 +39,8 @@ LIVE_CELL_M = 0.15  # about 100k vertices and 160k triangles of the hangar's 475
 LIVE_FLOOR_PX = 512
 
 
-def _digest(path: Path) -> str:
+def file_sha256(path: Path) -> str:
+    """The SHA-256 of the file at ``path``, read in blocks; a git-lfs pointer is refused."""
     h = hashlib.sha256()
     with path.open("rb") as f:
         head = f.read(1024)
@@ -65,7 +66,7 @@ class ScanFiles:
         files = [Path(mesh), Path(texture)] + ([Path(floor_texture)] if floor_texture is not None else [])
         return cls(mesh=str(files[0]), texture=str(files[1]),
                    floor_texture=None if floor_texture is None else str(files[2]),
-                   sha256={str(f): _digest(f) for f in files})
+                   sha256={str(f): file_sha256(f) for f in files})
 
     def describe(self) -> dict:
         def entry(f):

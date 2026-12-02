@@ -50,7 +50,7 @@ It prints how many robots still have their base above 0.6 m at the end. A rigid 
 | `seed` | `0` | Seed of the randomizer; the IMU model uses `seed + 1`, the encoder jitter and feedback noise `seed + 2`, the feedback sampler `seed + 3`, the command jitter `seed + 4` |
 | `feedback_history` | `16` | Physics steps of drive feedback kept in `Measured.history` |
 | `reporting` | `True` | Quantize the measured drive feedback the way the drives report it |
-| `feedback_noise` | `True` | With `reporting`: add the drives' measured velocity dither and torque noise ([Reporting in training](sensors.md#reporting-in-training)) |
+| `feedback_noise` | `True` | With `reporting`: add the drives' measured torque noise ([Reporting in training](sensors.md#reporting-in-training)) |
 | `feedback_sampling` | `True` | Hold the measured drive feedback between the drive's samples, 3.0 to 7.5 ms apart, each visible after the profile's publish delay (2.24 ms) ([Feedback age](sensors.md#feedback-age)); needs the profile's `devices.feedback_sampling` |
 | `cuda_graph` | `False` | Capture drive feedback, target shaping and IMU delivery on CUDA |
 | `compile` | `False` | Fuse the captured drive and IMU math with `torch.compile`; requires `cuda_graph` |
@@ -300,15 +300,15 @@ The scenarios are `chatter_gate.SCENARIOS`: stand for 66 s (scored over 6 to 66 
 | `history_ns` | `[E, H]` int64 | Plant time of each history entry; -1 where nothing was recorded since the last reset |
 | `imu` | `ImuSamples` or `None` | Raw IMU samples received so far, newest first |
 
-With `reporting=True` the drive values are quantized the way Controls' fake EtherCAT drive (`Epos4Slave.cpp`) reports them, in `src/humanoid_sim/devices/reporting.py`. The position is the drive's own reading in whole encoder counts, so it includes the drive's `encoder_offset`, plus a random -1, 0 or +1 count on every read. The velocity is whole counts per controller sample at 2.5 kHz, converted back to rad/s, with the measured dither. The applied torque is in whole mNm, with the measured noise; the demanded torque passes through. The values are held between the drive's samples (`feedback_sampling`). Values stay in rad, rad/s and Nm. With `reporting=False` only the offset is added.
+With `reporting=True` the drive values are quantized the way Controls' fake EtherCAT drive (`Epos4Slave.cpp`) reports them, in `src/humanoid_sim/devices/reporting.py`. The position is the drive's own reading in whole encoder counts, so it includes the drive's `encoder_offset`, plus a random -1, 0 or +1 count on every read. The velocity is the drive's motor-encoder velocity (EPOS4 0x34CA): whole motor-encoder increments per controller sample at 2.5 kHz through the gear, converted back to rad/s in whole milli-rpm, with no noise added. The applied torque is in whole mNm, with the measured noise; the demanded torque passes through. The values are held between the drive's samples (`feedback_sampling`). Values stay in rad, rad/s and Nm. With `reporting=False` only the offset is added.
 
 | Drive family | Drives | Counts per rev | Position step | Velocity step |
 |---|---|---|---|---|
-| HEJ90-48-140 | central hip rotation, waist yaw, hips, knees | 4096 | 1.53 mrad | 3.83 rad/s |
-| HEJ70-48-50 | shoulder flexion and abduction | 16384 | 0.38 mrad | 0.96 rad/s |
-| HEJ50-48-30 | shoulder rotation, elbows, ankle cranks | 16384 | 0.38 mrad | 0.96 rad/s |
+| HEJ90-48-140 | central hip rotation, waist yaw, hips, knees | 4096 | 1.53 mrad | 6.8 mrad/s |
+| HEJ70-48-50 | shoulder flexion and abduction | 16384 | 0.38 mrad | 6.8 mrad/s |
+| HEJ50-48-30 | shoulder rotation, elbows, ankle cranks | 16384 | 0.38 mrad | 6.8 mrad/s |
 
-The velocity steps are coarse; this is what the real drives report.
+The velocity step is the fake drive's HEJ90 motor encoder (20480 pulses, gear 4761/169) for every family unless the profile gives a family's `motor_encoder_pulses` and `gear_reduction` ([Reporting in training](sensors.md#reporting-in-training)). The position steps are coarse; this is what the real drives report.
 
 `ImuSamples` (`src/humanoid_sim/sensors/imu.py`) keeps the 16 most recent delivered samples:
 
@@ -417,6 +417,10 @@ The full table is `PARAMS` in `src/humanoid_sim/randomization/spec.py`. E is the
 | `crank_stop_damping` | physics | `[E, 1]` | ratio | 1 | Damping of the same stops over the nominal (`damping_nm_s_per_rad` on Kamino) |
 | `joint_give_stiffness` | physics | `[E, G]` | N m/rad | the profile's, else the description's | Stiffness of the spring between a drive joint's encoder side and its link, per joint of an asset built with `--joint-give` (selector `give_joints`); positive ([drives.md](drives.md#joint-give)) |
 | `joint_give_damping` | physics | `[E, G]` | N m s/rad | the profile's, else the description's | Damping of that spring, per joint; positive |
+| `joint_give_play` | device | `[E, G]` | rad | the profile's `physics.joint_give.play_rad`, else none | Half width of the gear play between a drive joint's encoder side and its link, per joint; not negative; redrawn at reset ([drives.md](drives.md#lash-and-the-drives-closing-on-the-link)) |
+| `ankle_spring_play` | device | `[E, C]` | rad | the profile's `physics.ankle_compliance.play_rad`, else none | The same for each crank spring of an asset built with ankle compliance; not negative |
+| `ankle_pitch_play` | device | `[E, A]` | rad | the profile's `physics.ankle_compliance.pitch_play_rad`, else none | Half width of the play in the foot's pitch, per ankle (selector `ankles`, A = 2); not negative; excludes `ankle_spring_play` ([drives.md](drives.md#lash-and-the-drives-closing-on-the-link)) |
+| `ankle_pitch_stiffness`, `ankle_roll_stiffness` | device | `[E, A]` | N m/rad | the profile's `physics.ankle_compliance.pitch_stiffness_nm_per_rad`, `roll_stiffness_nm_per_rad` (required) | The foot's pitch stiffness beyond the play and its roll stiffness, per ankle; positive; at most what the crank springs give |
 | `drive_stiffness` | device | `[E, 22]` | ratio | 1 | Realized P gain over the demanded one |
 | `drive_damping` | device | `[E, 22]` | ratio | 1 | Realized D gain over the demanded one |
 | `torque_limit` | device | `[E, 22]` | ratio | 1 | Scale on the torque-speed envelope and the torque cap |
@@ -424,7 +428,7 @@ The full table is `PARAMS` in `src/humanoid_sim/randomization/spec.py`. E is the
 | `encoder_offset` | device | `[E, 22]` | rad | 0 | The drive's position reading minus the true position |
 | `imu_gyro_bias` | device | `[E, 3]` | rad/s | 0 | Gyro bias, sensor frame |
 | `imu_accel_bias` | device | `[E, 3]` | m/s² | 0 | Accelerometer bias, sensor frame |
-| `imu_misalignment` | device | `[E, 3]` | rad | the profile's `devices.imu_mount` (1.0° pitch, 0.5° roll on the V1), else 0 | Rotation of the sensor in its mount, as a rotation vector in chip axes |
+| `imu_misalignment` | device | `[E, 3]` | rad | the profile's `devices.imu_mount` if it has one (the V1's has none), else 0 | Rotation of the sensor in its mount, as a rotation vector in chip axes |
 | `imu_latency` | device | `[E, 1]` | s | the profile's `devices.imu_path` (2.1 ms on the V1), else 0 | From an IMU sample's measurement to its earliest delivery. A scale needs `imu_path`; the draw must be bounded (not `normal`), and the plant sizes the IMU's pending buffer for its largest value |
 | `imu_drop_probability` | device | `[E, 1]` | probability | the sensor model's `drop_probability` (0 on the V1) | The chance that each IMU sample is lost, read every step. A draw outside [0, 1] raises when it is written, so use a bounded distribution or `set`; `drop_mode` stays the model's. Needs the IMU |
 
@@ -534,7 +538,7 @@ The plant's steady-state work (`submit`, `pre_physics`, `measured`, `truth`, `re
 - Restitution follows the friction rule: Kamino takes the larger restitution of the two shapes in contact (the profile sets this), and the ground's is 0, so a randomized robot `restitution` decides the bounce. It is the robot's value, not an independent ground value per env: the ground is one prim shared by every env. A restitution spec on MJWarp raises instead of doing nothing. The solver also applies the robot's value to its self-contacts.
 - `crank_stop_stiffness` and `crank_stop_damping` scale the stops' MuJoCo constraint on MJWarp (`k` and `b`; the time constant `tau` becomes `tau / damping` and the damping ratio `zeta * damping / sqrt(stiffness)`). MuJoCo raises a time constant below twice the physics step to that, and the profile's `ankle_stop_solref` already sits there, so draw softer stops (a stiffness range at or below 1) unless the profile's time constant is longer. On Kamino they scale the soft stops' spring and damper (`physics.kamino.crank_stops`, 2000 N m/rad and 8 N m s/rad nominal, modeled), which are explicit torques on the crank joints: the plant checks every env's realized pair against the step (`k dt^2/I + 2 b dt/I` under 2 on the crank's armature `I`; at the V1's 1 ms and 0.0056 kg m^2 that allows 11,000 N m/rad with no damping, 6000 with 1 N m s/rad, and the nominal with up to 5) and raises at startup or on a level change when a draw is past it, so draw the stiffness ratio up to about 3 together with a damping ratio up to about 1.25, or stiffer with less damping. The draws also have to stay softer than the hard backstop, which sits `backstop_rad` (0.5) past the window: a stop of 100 N m/rad holding 30 N m gives way 0.3 rad. The 4 ms step does not carry the nominal (about 700 N m/rad at most); the V1's profile runs at 1 ms.
 - Take targets and action offsets from `data.default_joint_pos`, not from `standing_offset_rad`: the scene spawns in the home pose, and the standing pose is only used when a scene asks for it. See [The initial pose](#the-initial-pose).
-- The encoder jitter, velocity dither and torque noise are drawn on every `measured()` call for `drive`, once per entry for `history`. With `feedback_sampling` the value of a sample the drive has not renewed repeats, noise included. Two observation terms that each call `measured()` can see different noise in the same step when a new sample is due; read it once in one term, as `actor_obs` does.
+- The encoder jitter and torque noise are drawn on every `measured()` call for `drive`, once per entry for `history`. With `feedback_sampling` the value of a sample the drive has not renewed repeats, noise included. Two observation terms that each call `measured()` can see different noise in the same step when a new sample is due; read it once in one term, as `actor_obs` does.
 - `history[:, 0]` is one physics step older than `drive`. The history and the IMU are sampled at the start of each physics step, so after an env step their newest entries are from `plant.t_ns - plant.period_ns`, while `drive` is the state now. Use `history_ns` for the times.
 - After a reset, the history and IMU buffers keep the previous episode's values until they are overwritten; only `history_ns`, `sample_ns`, `stamp_ns`, `seq` and `count` mark them empty. The observation computed right after a reset, in the same env step, always has `count == 0`, and the first burst can take more than one policy period to arrive. Mask on `history_ns >= 0` and `stamp_ns >= 0` where it matters.
 - `measured().imu` is the delivery model's buffer, updated in place every physics step. Clone it to keep it.

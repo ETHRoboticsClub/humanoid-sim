@@ -34,7 +34,7 @@ def test_every_mount_sits_on_a_body_of_the_robot(desc, rig):
     for s in rig.sensors.values():
         if s.kind == "imu":
             continue
-        m = geometry.Mount.from_urdf(desc.urdf_path, s.frame)
+        m = geometry.Mount.from_description(desc, s.frame)
         assert m.link in bodies, s.frame
         np.testing.assert_allclose(m.R.T @ m.R, np.eye(3), atol=1e-9)
 

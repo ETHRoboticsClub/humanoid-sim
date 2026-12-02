@@ -211,7 +211,7 @@ def test_replay_exports_joint_measurements_but_no_world_pose_and_rejects_other_r
     records['joint_pos_rad'][:, 0] = [.1, .2]
     records['base_position_m'] = 999.0
     trajectory = Trajectory(writer.header, records)
-    desc = SimpleNamespace(robot='fixture', digest='d', urdf_path=urdf, usd_model=None)
+    desc = SimpleNamespace(robot='fixture', digest='d', urdf_path=urdf, usd_model=None, unactuated_joints=frozenset())
     imu = ImuWriter(str(source) + '.imu', writer.header, {'frame': 'base'})
     imu.close()
     target = DatasetWriter(tmp_path / 'dataset', {})

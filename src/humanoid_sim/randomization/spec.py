@@ -37,8 +37,8 @@ AXES = ("x", "y", "z")
 @dataclass(frozen=True)
 class Param:
     kind: str  # "physics" | "device"
-    # "body" | "joint" | "drive" | "crank" (ankle crank drives) | "give" (joints built with give) | "env" |
-    # "axis" (the IMU's three axes)
+    # "body" | "joint" | "drive" | "crank" (ankle crank drives) | "give" (joints built with give) |
+    # "ankle" (the ankles' pitch hinges, one per ankle linkage) | "env" | "axis" (the IMU's three axes)
     target: str
     width: int = 1  # values per target (3 for a CoM offset)
     unit: str = ""
@@ -77,6 +77,28 @@ PARAMS: dict[str, Param] = {
     "joint_give_damping": Param("physics", "give", unit="N m s/rad",
                                 doc="joint give: damping of that spring, per joint; positive. Nominal: the profile's "
                                     "physics.joint_give, else the description's"),
+    "joint_give_play": Param("device", "give", unit="rad",
+                             doc="joint give: half width of the gear play between a drive joint's encoder side and its "
+                                 "link, per joint (an asset built with joint give); not negative, redrawn at reset. "
+                                 "Nominal: the profile's physics.joint_give.play_rad, else none"),
+    "ankle_spring_play": Param("device", "crank", unit="rad",
+                               doc="ankle linkage compliance: half width of the play between a crank drive's output "
+                                   "and its crank arm, per crank (an asset built with ankle compliance); not negative, "
+                                   "redrawn at reset. Nominal: the profile's physics.ankle_compliance.play_rad, else none"),
+    "ankle_pitch_play": Param("device", "ankle", unit="rad",
+                              doc="ankle linkage compliance: half width of the play in the foot's pitch, per ankle "
+                                  "(its pitch hinge; an asset built with ankle compliance): the crank springs of an "
+                                  "ankle act on the foot's pitch only beyond it. Not negative, redrawn at reset. "
+                                  "Nominal: the profile's physics.ankle_compliance.pitch_play_rad, else none"),
+    "ankle_pitch_stiffness": Param("device", "ankle", unit="N m/rad",
+                                   doc="ankle linkage compliance: the foot's pitch stiffness beyond the play, per ankle "
+                                       "(an asset built with ankle compliance; at most the springs' own, capped); "
+                                       "positive, redrawn at reset. Nominal: the profile's "
+                                       "physics.ankle_compliance.pitch_stiffness_nm_per_rad (required to randomize it)"),
+    "ankle_roll_stiffness": Param("device", "ankle", unit="N m/rad",
+                                  doc="ankle linkage compliance: the foot's roll stiffness, per ankle; as the pitch's. "
+                                      "Nominal: the profile's physics.ankle_compliance.roll_stiffness_nm_per_rad "
+                                      "(required to randomize it)"),
     "drive_stiffness": Param("device", "drive", doc="drive's realized P gain over the demanded one"),
     "drive_damping": Param("device", "drive", doc="drive's realized D gain over the demanded one"),
     "torque_limit": Param("device", "drive", doc="scale of the torque-speed envelope and torque cap"),
@@ -90,7 +112,7 @@ PARAMS: dict[str, Param] = {
 }
 
 _SELECTORS = {"body": "bodies", "joint": "joints", "drive": "drives", "crank": "cranks", "give": "give_joints",
-              "shape": "shapes"}
+              "ankle": "ankles", "shape": "shapes"}
 
 
 @dataclass(frozen=True)
