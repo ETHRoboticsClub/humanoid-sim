@@ -50,6 +50,30 @@ def host_scene(record: dict | None) -> tuple[str | None, tuple[float, float], st
     return record["file"], spawn, mesh if mesh and Path(mesh).is_file() else None
 
 
+def host_room(record: dict | None) -> tuple[str, str] | None:
+    """The host's room file and spawn point (its descriptor's or trajectory header's ``room``), or None without one.
+    The room file must be readable here with the host's digest: the render's scene is the room's."""
+    if not record:
+        return None
+    from humanoid_sim.world.scan import file_sha256
+
+    path = Path(record["file"])
+    if not path.is_file():
+        raise ValueError(f"the host's room {path} is not readable here: mount it at the same path")
+    if file_sha256(path) != record["sha256"]:
+        raise ValueError(f"the room {path} is not the host's: its digest differs")
+    return str(path), record["spawn"]["name"]
+
+
+def with_host_scene(cfg, record: dict):
+    """``cfg`` with the host's room, else its boxes, spawn point and scan mesh unless ``cfg`` names its own."""
+    if (room := host_room(record.get("room"))) is not None:
+        return dataclasses.replace(cfg, room=room[0], spawn=room[1])
+    scene, spawn, scan_mesh = host_scene(record.get("scene"))
+    return dataclasses.replace(cfg, scene=cfg.scene or scene, spawn_m=cfg.spawn_m if cfg.scene else spawn,
+                               scan_mesh=cfg.scan_mesh or scan_mesh)
+
+
 def crane_parts(rig) -> dict:
     """The rig and the translate op of each crane part the splat has (``splat-usd --parts``), for a rig with a
     ``scan_m``."""
@@ -99,12 +123,8 @@ class RuntimeRender:
         record = self.seg.descriptor()
         if record.get("terrain"):
             raise ValueError("the host runs on a terrain; the sensor render scene has the flat ground only")
-        scene, spawn, scan_mesh = host_scene(record.get("scene"))
-        cfg = dataclasses.replace(cfg, physics=False, scene=cfg.scene or scene,
-                                  spawn_m=cfg.spawn_m if cfg.scene else spawn,
-                                  scan_mesh=cfg.scan_mesh or scan_mesh)
-        self.session = SensorSession(cfg)
-        self._crane = self._crane_parts(record.get("gantry")) if cfg.splat else {}
+        self.session = SensorSession(with_host_scene(dataclasses.replace(cfg, physics=False), record))
+        self._crane = self._crane_parts(record.get("gantry")) if self.session.cfg.splat else {}
         self.gantry = record.get("gantry")
         joints = record["joints"]
         self._order = [joints.index(n) for n in desc.joints]  # the description's order, from the host's

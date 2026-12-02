@@ -28,8 +28,8 @@ poses:
   start: home
 
 # Drive feedback as reported. Without devices.encoders the training plant reports exact values; without
-# devices.feedback_noise it adds no velocity dither or torque noise, and without devices.feedback_sampling it reports
-# the present state at every physics step instead of the drive's last sample.
+# devices.feedback_noise it adds no torque noise, and without devices.feedback_sampling it reports the present state
+# at every physics step instead of the drive's last sample.
 devices: {}
 
 # The runtime host (humanoid-sim serve): the client's bus cycle, written to the segment header's bus_period_ns and
@@ -94,9 +94,23 @@ physics:
   # 10 N m shaking hinge load: stable at 300 to 4000 N m/rad with damping up to 0.3 N m s/rad per crank; 1.0 N m s/rad
   # diverged with springs of 1000 N m/rad or softer once the hinges' friction was removed (it held with the described
   # friction). The damping acts on the light crank arm next to the spring, which rk4's step bounds.
+  # play_rad: half width of the gear play between a crank drive's output and its crank arm (rad; a number for every
+  # crank or a mapping by crank drive, null or absent: none). The spring acts only beyond the play
+  # (transmissions/compliance.py, Lash); the training plant (RobotPlant) moves the spring's target for it every step.
+  # pitch_play_rad: half width of a gap in the foot's pitch alone, per ankle (a number for both or a mapping by pitch
+  # hinge, ankle_dorsiflexion_l and ankle_dorsiflexion_r; null or absent: none). pitch_stiffness_nm_per_rad and
+  # roll_stiffness_nm_per_rad: the foot's stiffness in pitch (beyond the gap) and in roll, the same way (null: what the
+  # two crank springs give, which ties the two together by the linkage's geometry). The plant then sets the springs' targets
+  # from the foot's own pitch and roll (transmissions/compliance.py, Pitch lash and the ankle's modes); a mode's wanted
+  # stiffness cannot exceed what the springs give (the stiffness above is the cap), and these exclude play_rad on the cranks.
+  # With link_feedback off for the cranks the drive does not report any of it.
   ankle_compliance:
     stiffness_nm_per_rad: null
     damping_nm_s_per_rad: null
+    play_rad: null
+    pitch_play_rad: null
+    pitch_stiffness_nm_per_rad: null
+    roll_stiffness_nm_per_rad: null
   # Joint give, for an asset built with `build-asset --joint-give JOINT...`: a torsional spring and damper between a
   # drive joint's encoder side (the drive's output, what the measured position reports) and its link
   # (transmissions/compliance.py). Per joint; a number for every joint or a mapping by joint name. A joint the block
@@ -105,9 +119,19 @@ physics:
   # are the caller's (humanoid-learning fits them). An asset without give ignores this block. Kamino treats the PD
   # implicitly; MJWarp (rk4, explicit) held 100 to 20000 N m/rad with damping up to 10 N m s/rad on the V1's hips and
   # knees at 1 ms under a shaking load (docs/drives.md).
+  # play_rad: half width of the gear play between the drive's side and the link (rad; a number for every joint or a
+  # mapping by joint name, null or absent: none), as for the ankle cranks above.
   joint_give:
     stiffness_nm_per_rad: null
     damping_nm_s_per_rad: null
+    play_rad: null
+  # Whether the training plant's drives close on the link, as the robot's do: the P term on the link's angle (the
+  # drive side's plus the give or crank spring angle), the D term on the drive side's velocity, and the link's angle
+  # is what the drive reports. false: the drive regulates and reports its own side and the link sags behind it
+  # unobserved. Has an effect only on an asset with give or crank springs (RobotPlant; SimCore ignores it). A mapping
+  # {joint_give: bool, ankle_compliance: bool} sets it for the joint give and for the ankle crank springs apart (an
+  # absent key is false): the V1's hip and knee encoders sit past their gears, its crank encoders before the rods.
+  link_feedback: false
   # Kamino (beta in Newton 1.6): maximal coordinates, hard joint-limit and contact constraints, P-ADMM forward
   # dynamics, contacts from Newton's collision pipeline. Contact friction mixes by the larger coefficient, as
   # MJWarp does. Not yet checked against MJWarp or the captures (modeled).

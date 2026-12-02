@@ -47,7 +47,10 @@ model:
 devices:
   # Output encoder resolution per drive family: the counts every reported position is in (Controls
   # ethercat_device_configurator bus_config/device_configurations/maxon*.yaml
-  # Hardware.position_encoder_resolution @ 447b4acb).
+  # Hardware.position_encoder_resolution @ 447b4acb). The reported velocity is the motor encoder's (EPOS4 0x34CA),
+  # whole increments per controller sample through the gear: a family may give its motor_encoder_pulses (0x3010:01)
+  # and gear_reduction: [numerator, denominator] (0x3003); none does here, so every family has Controls' fake
+  # drive's HEJ90 figures (20480 pulses, 4761/169), as its fake bank does: 0.0068 rad/s per increment per sample.
   encoders:
     HEJ90-48-140: {counts_per_revolution: 4096}
     HEJ70-48-50: {counts_per_revolution: 16384}
@@ -88,17 +91,16 @@ devices:
   # (0). Unconfirmed until Controls' IMU mount calibration measures it. Applied in training and in the runtime,
   # under any randomized imu_misalignment.
   imu_mount: {misalignment_deg: [0.0, 1.0, -0.5]}
-  # What a drive's feedback carries that the quantization (above) does not: Gaussian velocity dither (sigma in counts
-  # per 400 us controller sample, added before the rounding) and torque noise (Nm, before the rounding to mNm). The
-  # same captures, windows of 100 PDO samples (0.5 s) in which a drive's position stayed within 2 counts: 65 windows
-  # of HEJ90 drives, 16 of HEJ70, 35 of HEJ50. Dither: fraction of nonzero velocity readings 0.334 / 0.314 / 0.318,
-  # sigma = 0.5 / z(1 - p/2); torque: median over windows of the standard deviation of the torque reading (linear
-  # trend removed), 0.463 / 0.107 / 0.052 Nm (white; HEJ90 drives range 0.24-0.65 Nm, waist yaw 1.2). Measured at
-  # rest; in motion the torque reading varies far more (the drive's current, not measurement noise).
+  # What a drive's feedback carries that the quantization (above) does not: torque noise (Nm, before the rounding to
+  # mNm). The same captures, windows of 100 PDO samples (0.5 s) in which a drive's position stayed within 2 counts: 65
+  # windows of HEJ90 drives, 16 of HEJ70, 35 of HEJ50; median over windows of the standard deviation of the torque
+  # reading (linear trend removed), 0.463 / 0.107 / 0.052 Nm (white; HEJ90 drives range 0.24-0.65 Nm, waist yaw 1.2).
+  # Measured at rest; in motion the torque reading varies far more (the drive's current, not measurement noise). The
+  # velocity has none: the captures measured 0x606C's dither, and 0x34CA's noise is unmeasured.
   feedback_noise:
-    HEJ90-48-140: {velocity_dither_counts: 0.52, torque_nm: 0.46}
-    HEJ70-48-50: {velocity_dither_counts: 0.50, torque_nm: 0.11}
-    HEJ50-48-30: {velocity_dither_counts: 0.50, torque_nm: 0.05}
+    HEJ90-48-140: {torque_nm: 0.46}
+    HEJ70-48-50: {torque_nm: 0.11}
+    HEJ50-48-30: {torque_nm: 0.05}
 
 solver_gains: baseline        # constant per-episode PD = humanoid-urdf baseline_position_gains (native ankle shafts use crank gains)
 

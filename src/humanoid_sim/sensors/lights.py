@@ -37,6 +37,12 @@ from pathlib import Path
 
 LIGHTS_PRIM = "/World/Lights"
 SUN_PRIM = "/World/Sun"
+# A room's lighting in its USD file (world/room.py): the settings that are no UsdLux prim, and where the sun is.
+DOME_INTENSITY_ATTR = "humanoid:domeIntensity"
+DOME_TEMPERATURE_ATTR = "humanoid:domeTemperatureK"
+AMBIENT_ATTR = "humanoid:ambientIntensity"
+SUN_AZIMUTH_ATTR = "humanoid:azimuthDeg"
+SUN_ELEVATION_ATTR = "humanoid:elevationDeg"
 TEMPERATURE_RANGE_K = (1000.0, 40000.0)  # USD's colour temperature range
 WHITE = (1.0, 1.0, 1.0)
 
@@ -231,13 +237,95 @@ def sun_prim(stage, sun: Sun, prim_path: str = SUN_PRIM):
     shine = -Gf.Vec3d(*sun.toward_sun())  # a distant light emits along its -z
     rotation = Gf.Rotation(Gf.Vec3d(0, 0, -1), shine)
     UsdGeom.Xformable(light.GetPrim()).AddTransformOp().Set(Gf.Matrix4d(rotation, Gf.Vec3d(0)))
+    _set_attr(light.GetPrim(), SUN_AZIMUTH_ATTR, sun.azimuth_deg)  # where the sun is, as given, for reading back
+    _set_attr(light.GetPrim(), SUN_ELEVATION_ATTR, sun.elevation_deg)
     return light.GetPrim()
 
 
-def lighting_prims(stage, lighting: Lighting, spawn_m: tuple[float, float]) -> list:
-    """Author ``lighting``'s fixtures and sun on ``stage`` (the dome is the session's entity); returns their prims."""
-    prims = fixture_prims(stage, lighting, spawn_m)
-    return prims + ([sun_prim(stage, lighting.sun)] if lighting.sun is not None else [])
+def lighting_prims(stage, lighting: Lighting, spawn_m: tuple[float, float], *, lights_prim: str = LIGHTS_PRIM,
+                   sun_path: str = SUN_PRIM) -> list:
+    """Author ``lighting``'s fixtures (under ``lights_prim``) and sun (at ``sun_path``) on ``stage`` (the dome is the
+    session's entity); returns their prims."""
+    prims = fixture_prims(stage, lighting, spawn_m, lights_prim)
+    return prims + ([sun_prim(stage, lighting.sun, sun_path)] if lighting.sun is not None else [])
+
+
+def write_lighting(stage, lighting: Lighting, lights_prim: str, sun_path: str) -> None:
+    """Author all of ``lighting`` on ``stage`` in the scan's frame, for :func:`read_lighting`: the fixtures and sun as
+    :func:`lighting_prims` does, and the dome and ambient settings as attributes of ``lights_prim``."""
+    lighting_prims(stage, lighting, (0.0, 0.0), lights_prim=lights_prim, sun_path=sun_path)
+    prim = stage.GetPrimAtPath(lights_prim)
+    for attr, value in ((DOME_INTENSITY_ATTR, lighting.dome_intensity),
+                        (DOME_TEMPERATURE_ATTR, lighting.dome_temperature_k),
+                        (AMBIENT_ATTR, lighting.ambient_intensity)):
+        if value is not None:
+            _set_attr(prim, attr, value)
+
+
+def read_lighting(stage, lights_prim: str, sun_path: str, source: str = "lights") -> Lighting | None:
+    """The :class:`Lighting` :func:`write_lighting` authored on ``stage`` (fixtures in the scan's frame), checked as
+    a lighting file is; None when neither ``lights_prim`` nor ``sun_path`` is there."""
+    from pxr import Usd, UsdGeom, UsdLux
+
+    lights, sun = stage.GetPrimAtPath(lights_prim), stage.GetPrimAtPath(sun_path)
+    if not lights.IsValid() and not sun.IsValid():
+        return None
+    data: dict = {}
+    if lights.IsValid():
+        for key, attr in (("dome_intensity", DOME_INTENSITY_ATTR), ("dome_temperature_k", DOME_TEMPERATURE_ATTR),
+                          ("ambient_intensity", AMBIENT_ATTR)):
+            if lights.HasAttribute(attr):
+                data[key] = float(lights.GetAttribute(attr).Get())
+        fixtures = []
+        for prim in lights.GetChildren():
+            fixture = {"intensity": _float(prim, "inputs:intensity"), "color": _floats(prim, "inputs:color")}
+            if prim.IsA(UsdLux.RectLight):
+                fixture["size_m"] = [_float(prim, "inputs:width"), _float(prim, "inputs:height")]
+            elif prim.IsA(UsdLux.SphereLight):
+                fixture["sphere_radius_m"] = _float(prim, "inputs:radius")
+            elif prim.IsA(UsdLux.DiskLight):
+                fixture["radius_m"] = _float(prim, "inputs:radius")
+            else:
+                raise ValueError(f"{source}: {prim.GetPath()} is not a rect, disk or sphere light")
+            fixture["position_m"] = [float(v) for v in UsdGeom.Xformable(prim).GetLocalTransformation(
+                Usd.TimeCode.Default()).ExtractTranslation()]
+            if (kelvin := _temperature(prim)) is not None:
+                fixture["temperature_k"] = kelvin
+            fixtures.append(fixture)
+        if fixtures:
+            data["fixtures"] = fixtures
+    if sun.IsValid():
+        if not sun.IsA(UsdLux.DistantLight):
+            raise ValueError(f"{source}: {sun_path} is not a distant light")
+        data["sun"] = {"azimuth_deg": _float(sun, SUN_AZIMUTH_ATTR), "elevation_deg": _float(sun, SUN_ELEVATION_ATTR),
+                       "intensity": _float(sun, "inputs:intensity"), "angle_deg": _float(sun, "inputs:angle"),
+                       "color": _floats(sun, "inputs:color")}
+        if (kelvin := _temperature(sun)) is not None:
+            data["sun"]["temperature_k"] = kelvin
+    return Lighting.parse(data, source)
+
+
+def _set_attr(prim, name: str, value: float) -> None:
+    from pxr import Sdf
+
+    prim.CreateAttribute(name, Sdf.ValueTypeNames.Double).Set(float(value))
+
+
+def _float(prim, name: str) -> float:
+    attr = prim.GetAttribute(name)
+    if not attr.IsValid() or attr.Get() is None:
+        raise ValueError(f"{prim.GetPath()}: no {name}")
+    return float(attr.Get())
+
+
+def _floats(prim, name: str) -> list[float]:
+    attr = prim.GetAttribute(name)
+    return list(WHITE) if not attr.IsValid() or attr.Get() is None else [float(v) for v in attr.Get()]
+
+
+def _temperature(prim) -> float | None:
+    enabled = prim.GetAttribute("inputs:enableColorTemperature")
+    return _float(prim, "inputs:colorTemperature") if enabled.IsValid() and enabled.Get() else None
 
 
 def set_color_temperature(prim, kelvin: float | None) -> None:
@@ -252,4 +340,5 @@ def set_color_temperature(prim, kelvin: float | None) -> None:
 
 
 __all__ = ["LIGHTS_PRIM", "SUN_PRIM", "TEMPERATURE_RANGE_K", "Fixture", "Lighting", "Sun", "ambient_level",
-           "as_lighting", "dome_nits", "fixture_prims", "lighting_prims", "set_color_temperature", "sun_prim"]
+           "as_lighting", "dome_nits", "fixture_prims", "lighting_prims", "read_lighting", "set_color_temperature",
+           "sun_prim", "write_lighting"]

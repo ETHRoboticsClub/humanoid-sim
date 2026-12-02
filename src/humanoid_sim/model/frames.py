@@ -35,7 +35,8 @@ def axis_rotation(axis: np.ndarray, angle: np.ndarray) -> np.ndarray:
 
 
 class FrameTree:
-    def __init__(self, urdf: str | Path, joints: list[str]):
+    def __init__(self, urdf: str | Path, joints: list[str], welded: frozenset[str] = frozenset()):
+        """``welded``: movable joints the asset welds at zero (``Description.unactuated_joints``), followed as fixed."""
         root = ET.parse(urdf).getroot()
         self.joints = list(joints)
         self._by_child = {}
@@ -43,7 +44,8 @@ class FrameTree:
             origin = j.find("origin")
             axis = j.find("axis")
             self._by_child[j.find("child").get("link")] = {
-                "name": j.get("name"), "type": j.get("type"), "parent": j.find("parent").get("link"),
+                "name": j.get("name"), "type": "fixed" if j.get("name") in welded else j.get("type"),
+                "parent": j.find("parent").get("link"),
                 "xyz": np.array([float(v) for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()]),
                 "R": rpy_matrix(*[float(v) for v in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()]),
                 "axis": np.array([float(v) for v in axis.get("xyz").split()]) if axis is not None else
@@ -87,10 +89,10 @@ class FrameTree:
         return self.joints.index(joint["name"])
 
 
-def frame_poses(trajectory, urdf: str | Path, frame: str, t_ns=None) -> dict:
+def frame_poses(trajectory, urdf: str | Path, frame: str, t_ns=None, welded: frozenset[str] = frozenset()) -> dict:
     """``frame``'s world poses along ``trajectory`` (:class:`~humanoid_sim.runtime.trajectory.Trajectory`): at its
     own record times, or at ``t_ns``. The trajectory's base must be the description's root link."""
-    tree = FrameTree(urdf, trajectory.joints)
+    tree = FrameTree(urdf, trajectory.joints, welded)
     if trajectory.base_frame != tree.root:
         raise ValueError(f"the trajectory's base pose is of {trajectory.base_frame!r}, but the description's root "
                          f"link is {tree.root!r}")

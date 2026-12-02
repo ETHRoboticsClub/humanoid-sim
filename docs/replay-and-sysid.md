@@ -49,7 +49,7 @@ Actual and requested currents remain separate raw telemetry. `--effort-mode raw`
 
 `--base-acceleration imu` optionally applies the equivalent translational inertial load to each body's centre of mass, while the base position remains fixed. It requires full orientation mode, inactive simulated gantry and contact monitoring. It is off by default; this mechanism does not validate measured IMU frames, timing, bias or attitude reconstruction.
 
-Identified incompatible captures require an explicit digest-bound coordinate artifact, or a hash-bound legacy-to-native conversion. These alternatives cannot both be applied. Original capture files stay unchanged. Windowed conversions retain parent provenance and hash their own transformed commands; copied source manifest digests describe the source, not the derived CSVs.
+A capture that names its identity is in the description's coordinates when its `model_revision` is the first 16 hex of the URDF's sha256 and its `calibration_revision` is the description's; its robot and unit are its own, since a description names neither. Identified incompatible captures require an explicit digest-bound coordinate artifact, or a hash-bound legacy-to-native conversion. These alternatives cannot both be applied. Original capture files stay unchanged. Windowed conversions retain parent provenance and hash their own transformed commands; copied source manifest digests describe the source, not the derived CSVs.
 
 ## Recording a capture for the sim
 

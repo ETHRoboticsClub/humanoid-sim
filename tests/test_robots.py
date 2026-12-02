@@ -23,6 +23,28 @@ def test_the_description_root_holds_the_v1_and_the_g1():
     assert {"ethrc_v1", "g1_29dof_rev_1_0", "g1_29dof_with_hand_rev_1_0"} <= set(ROBOTS)
 
 
+def _described(root, **keys):
+    """A description root holding one robot with the URDF bytes below and these sidecar keys."""
+    urdf = root / "robot" / "robot_description" / "urdf" / "robot.urdf"
+    urdf.parent.mkdir(parents=True)
+    urdf.write_bytes(b'<robot name="x"/>')
+    table = {"schema": "ethrc-actuators/v1", "urdf": "urdf/robot.urdf", **keys}
+    (root / "robot" / "actuators.yaml").write_text(yaml.safe_dump(table))
+    return Description.load("robot", root)
+
+
+def test_the_model_revision_is_the_first_16_hex_of_the_urdfs_sha256(tmp_path):
+    # sha256 of those URDF bytes begins 69d5ba9798cd4d91.
+    assert _described(tmp_path).model_revision == "69d5ba9798cd4d91"
+
+
+def test_the_calibration_revision_is_the_sidecars_own_or_none(tmp_path):
+    assert _described(tmp_path / "stated", calibration_revision="zero-7").calibration_revision == "zero-7"
+    assert _described(tmp_path / "silent").calibration_revision is None
+    with pytest.raises(ValueError, match="calibration_revision"):
+        _ = _described(tmp_path / "empty", calibration_revision="").calibration_revision
+
+
 def test_an_unknown_robot_names_the_known_ones():
     with pytest.raises(ValueError, match="ethrc_v1"):
         Description.load("no_such_robot")

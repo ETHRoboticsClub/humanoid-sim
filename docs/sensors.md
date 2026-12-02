@@ -64,28 +64,27 @@ Frames and units are as in [drives.md](drives.md#frames): drive quantities in ra
 
 ### Reporting in training
 
-A real drive does not report its physical state exactly. It reports whole encoder counts, a velocity measured over its controller sample, and a torque in whole mNm. In the runtime, Controls' `Epos4Slave` (its simulated EPOS4 drive) turns the plant's feedback into the drive's process data. The runtime runs `DriveReporting` too, without the position's one-count jitter: whole counts, whole counts per sample and whole mNm are what `Epos4Slave` rounds to, so a second rounding leaves them as they are, and the velocity dither and torque noise below are what the fake drive lacks (they are added here once, [runtime.md](runtime.md#drive-feedback-as-the-master-reads-it)). Training has no Controls in the loop, so `DriveReporting` in `src/humanoid_sim/devices/reporting.py` mirrors `Epos4Slave` (`setFeedback`, `reportedPosition`, `reportedVelocityMilliRpm`, `torqueEstimate_mNm`):
+A real drive does not report its physical state exactly. It reports whole encoder counts, a velocity measured over its controller sample, and a torque in whole mNm. In the runtime, Controls' `Epos4Slave` (its simulated EPOS4 drive) turns the plant's feedback into the drive's process data. The runtime runs `DriveReporting` too, without the position's one-count jitter: whole counts, whole motor-encoder increments per sample and whole mNm are what `Epos4Slave` rounds to, so a second rounding leaves them as they are, and the torque noise below is what the fake drive lacks (it is added here once, [runtime.md](runtime.md#drive-feedback-as-the-master-reads-it)). Training has no Controls in the loop, so `DriveReporting` in `src/humanoid_sim/devices/reporting.py` mirrors `Epos4Slave` at Controls 3fa2c567a (`setFeedback`, `reportedPosition`, `reportedMotorEncoderVelocityMilliRpm`, `torqueEstimate_mNm`):
 
-- Position: whole encoder counts of the drive's reading (the truth plus its `encoder_offset`), `round(position · cpr / 2π)`, plus a jitter of -1, 0 or +1 count drawn uniformly on every read, converted back with `counts · 2π / cpr`. `cpr` is the encoder's counts per revolution.
-- Velocity: whole counts per controller sample, `round(velocity · cpr / 2π · T)` with `T = 1 / controller_rate_hz`, converted back to rad/s.
+- Position: whole encoder counts of the drive's reading (the truth plus its `encoder_offset`), `round(position · cpr / 2π)`, plus a jitter of -1, 0 or +1 count drawn uniformly on every read, converted back with `counts · 2π / cpr`. `cpr` is the output encoder's counts per revolution.
+- Velocity: the joint velocity the drive computes from its motor encoder, EPOS4 0x34CA. Joint Host reads it since Controls e81f4ec15, and a policy bundle without a `joint_velocity` declaration observes it; 0x606C, whole output-encoder counts per sample, is no longer mapped. The model is whole motor-encoder increments per controller sample through the gear, `round(velocity · n / 2π · T)` with `T = 1 / controller_rate_hz`, converted back to rad/s and rounded to whole milli-rpm, the object's unit. `n = 4 · pulses · numerator / denominator` is the motor encoder's increments per joint revolution: a quadrature encoder of `pulses` lines behind a gear of `numerator / denominator`. A profile gives them per family in `devices.encoders.<family>` as `motor_encoder_pulses` (0x3010:01) and `gear_reduction: [numerator, denominator]` (0x3003), both or neither. Where it gives neither, as the V1's does for every family, they are the fake drive's HEJ90 figures, 20480 pulses behind 4761/169, which Controls' fake bank also uses for every family. The velocity is the drive side's: with a give or a crank spring the reported position is the link's, but the velocity stays the motor's, as 0x34CA is.
 - Applied torque: rounded to whole mNm. The demanded torque passes through unchanged.
 
-On top of that, `DriveReporting` adds two errors that Controls' fake drive does not have, measured on the robot (the V1 excitation captures exc-53f09771 and exc-5fd2bcca, 2026-10-28, in windows where a drive stayed within 2 counts for 0.5 s). Each is a per-family sigma in the profile's `devices.feedback_noise`, and `for_drives(..., noise=False)` or `TrainPlantCfg.feedback_noise=False` turns both off:
+On top of that, `DriveReporting` adds one error that Controls' fake drive does not have, measured on the robot (the V1 excitation captures exc-53f09771 and exc-5fd2bcca, 2026-10-28, in windows where a drive stayed within 2 counts for 0.5 s). It is a per-family sigma in the profile's `devices.feedback_noise`, and `for_drives(..., noise=False)` or `TrainPlantCfg.feedback_noise=False` turns it off:
 
-- Velocity dither: a Gaussian of `velocity_dither_counts` (0.5 to 0.52 counts per sample on every family) added to the true counts per sample before the rounding. The real reading is whole counts per sample (to within 0.05 of a count), but a drive at rest reads +-1 count in 31 to 33 % of its samples, symmetrically, and +-2 in under 0.4 %; the model gives 31 to 33 % and 0.3 %. A HEJ90 at rest then reads with an RMS of 2.2 rad/s, a HEJ70 or HEJ50 with 0.55 rad/s. This is the dither of the current 0x606C reading; it does not change what the sim reports otherwise.
 - Torque noise: white Gaussian noise of `torque_nm` (0.46 Nm on the HEJ90, 0.11 on the HEJ70, 0.05 on the HEJ50) on the applied torque before the rounding. It is the standard deviation of the torque reading of a drive at rest. In motion the reading varies much more, which is the drive's current, and is not modeled.
 
-The position jitter stays as it is. At rest the sim's reading differs from the window's median count in 67 % of the samples and the robot's in 25 to 30 %, which is 1 count at most either way.
+The velocity has no noise beyond its quantization. The same captures show 0x606C at rest a count off zero in 31 to 33 % of its samples, but that dither was the 0x606C reading's, and 0x34CA's noise has not been measured, so none is added. The position jitter stays as it is. At rest the sim's reading differs from the window's median count in 67 % of the samples and the robot's in 25 to 30 %, which is 1 count at most either way.
 
 Rounding is half away from zero, as C's `lround` does. The resulting resolution (controller rate 2500 Hz for every family, so `T` = 400 µs):
 
-| Family | Encoder (counts/rev) | Position step | Velocity step |
-|---|---|---|---|
-| HEJ90-48-140 | 4096 | 1.534 mrad | 3.835 rad/s |
-| HEJ70-48-50 | 16384 | 0.383 mrad | 0.959 rad/s |
-| HEJ50-48-30 (arms and ankle cranks) | 16384 | 0.383 mrad | 0.959 rad/s |
+| Family | Encoder (counts/rev) | Position step | Motor increments/rev | Velocity step |
+|---|---|---|---|---|
+| HEJ90-48-140 | 4096 | 1.534 mrad | 2,307,817 | 6.81 mrad/s |
+| HEJ70-48-50 | 16384 | 0.383 mrad | 2,307,817 (the fake drive's) | 6.81 mrad/s |
+| HEJ50-48-30 (arms and ankle cranks) | 16384 | 0.383 mrad | 2,307,817 (the fake drive's) | 6.81 mrad/s |
 
-The velocity is coarse: without the dither, a HEJ90 joint moving slower than half a step, 1.92 rad/s, reports 0 (0.48 rad/s on a HEJ70 or HEJ50).
+A joint moving slower than half a step, 3.4 mrad/s, reports 0. The old 0x606C reading's step was 3.835 rad/s on a HEJ90 and 0.959 rad/s on a HEJ70 or HEJ50.
 
 ```python
 import torch
@@ -96,12 +95,12 @@ from humanoid_sim.model.description import Description
 
 desc = Description.load("ethrc_v1")
 drives = list(desc.drives)
-reporting = DriveReporting.for_drives(desc, drives, load_profile("ethrc_v1"), jitter=False)
+reporting = DriveReporting.for_drives(desc, drives, load_profile("ethrc_v1"), jitter=False, noise=False)
 fb = DriveFeedback(*(torch.zeros(1, len(drives)) for _ in range(4)))
 knee = drives.index("maxonHEJ90L4")
 fb.position_rad[0, knee], fb.velocity_rad_s[0, knee], fb.applied_torque_nm[0, knee] = 2.3074, 1.0, 12.3456
 out = reporting.report(fb)
-# knee: 2.30711 rad (1504 counts), 0.0 rad/s, 12.346 Nm
+# knee: 2.30711 rad (1504 counts), 1.00049 rad/s (147 increments per sample, 9554 milli-rpm), 12.346 Nm
 ```
 
 ### Measured feedback in training
@@ -125,7 +124,7 @@ The master does not see the drives' state at every step. The robot's drives deli
 plant = env.action_manager.get_term("drives").plant
 m = plant.measured()
 q = m.drive.position_rad          # [E, 22] rad, whole encoder counts, offset included
-v = m.drive.velocity_rad_s        # [E, 22] rad/s, whole counts per 400 us sample
+v = m.drive.velocity_rad_s        # [E, 22] rad/s, whole motor-encoder increments per 400 us sample
 tau = m.drive.applied_torque_nm   # [E, 22] Nm, whole mNm
 gyro = m.imu.gyro[:, 0]           # [E, 3] rad/s, newest delivered sample
 ```
