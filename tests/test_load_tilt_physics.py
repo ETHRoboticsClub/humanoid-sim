@@ -258,7 +258,9 @@ def test_tilt_stays_bounded_under_a_shaking_load(solver):
     over = {"load_tilt": {"angle_rad": angle, "saturation_load_n": 0.4 * weight}}
     state = _run(solver, tilt=True, overrides=over, extra=(0.8,) * 4, steps=1500, shake_hz=8.0, window=100)
     assert state["worst"]["finite"]
-    assert state["worst"]["tilt"] < 1.15 * angle  # tracking overshoot of the stiff joint, at most a few percent
+    # Tracking overshoot of the stiff joint, at most a few percent (the profile's damping is near critical: at 20 N m s/rad
+    # the tilt rang 6 percent past the touchdown steps of this shake, at 5 seventy).
+    assert state["worst"]["tilt"] < 1.05 * angle
     assert state["worst"]["speed"] < 100.0  # a tilt joint speed (rad/s): a hunting tilt would be far beyond it
     assert torch.isfinite(state["tilt"]).all()
 

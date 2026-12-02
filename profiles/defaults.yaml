@@ -132,12 +132,16 @@ physics:
   # spawn an asset with tilt); a number for every joint or a mapping by joint name. The plant's load_tilt_angle and
   # load_tilt_saturation_load knobs draw per env around them. stiffness_nm_per_rad and damping_nm_s_per_rad are the
   # PD that holds the tilt: a drive torque through the joint moves the tilt by torque over stiffness, so they are stiff
-  # (not robot values). An asset without tilt ignores this block.
+  # (not robot values). The damping is set against the inertia behind the joint (the shank and foot, some 0.03 to 0.1 kg m^2
+  # judging by where RK4 diverges; the interface body's 2e-6 is not what the joint moves): 20 N m s/rad rang the tilt 6 percent past a
+  # step of its target (zeta about 0.5, the sole touching down in an 8 Hz shake; 5 rang 70 percent), 40 is near
+  # critical (0.1 percent), and 60 and more lose accuracy again because RK4 does not resolve the damping at 1 ms (320
+  # blows up). An asset without tilt ignores this block.
   load_tilt:
     angle_rad: 0.0
     saturation_load_n: null
     stiffness_nm_per_rad: 10000.0
-    damping_nm_s_per_rad: 20.0
+    damping_nm_s_per_rad: 40.0
   # Whether the training plant's drives close on the link, as the robot's do: the P term on the link's angle (the
   # drive side's plus the give or crank spring angle), the D term on the drive side's velocity, and the link's angle
   # is what the drive reports. false: the drive regulates and reports its own side and the link sags behind it
