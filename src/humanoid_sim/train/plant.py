@@ -154,6 +154,7 @@ class RobotPlant:
     _kamino_stops = None  # KaminoCrankStops: on Kamino, when the profile or the randomization asks for soft stops
     lash_ids = torch.empty(0, dtype=torch.long)  # the give joints' and crank springs' solver ids (``_init_lash``)
     link_feedback = False  # the drive closes on the link (``physics.link_feedback``)
+    _link_cranks = False  # the crank drives close on their crank arm too (``physics.link_feedback`` true, not "gives")
 
     def __init__(self, robot, cfg: TrainPlantCfg | None = None, *, imu=None, contacts=None, physics_manager=None):
         """``robot``: the scene's articulation; ``imu`` / ``contacts``: its sensors (optional);
@@ -517,7 +518,13 @@ class RobotPlant:
         draws), ``link_feedback`` whether the drive closes on the link (``physics.link_feedback``)."""
         e, dev = self.num_envs, self.device
         physics = self.profile["physics"]
-        self.link_feedback = bool(physics.get("link_feedback", False))
+        # true: every give joint and crank closes on its link; "gives": only the give joints do, and the crank drives close
+        # on their own side, so the crank spring is a compliance after the encoder that the policy does not read
+        lf = physics.get("link_feedback", False)
+        if lf not in (False, True, "gives"):
+            raise ValueError(f"physics.link_feedback: false, true or \"gives\", not {lf!r}")
+        self.link_feedback = bool(lf)
+        self._link_cranks = lf is True
         self.lash_ids = torch.cat([self.give_ids, self.spring_ids])
         g, c = len(self.give_ids), len(self.spring_ids)
         cranks = [d for d in self.cranks if d in self.springs]
@@ -553,12 +560,14 @@ class RobotPlant:
     def _link_offset(self) -> torch.Tensor | None:
         """The link's angle past the drive's reading, drive frame ``[E, D]`` (zero for drives without give), when the
         drive closes on the link (``physics.link_feedback``); else None: it closes on its own side."""
-        if not self.link_feedback or not len(self.lash_ids):
+        ids = self.lash_ids if self._link_cranks else self.give_ids
+        if not self.link_feedback or not len(ids):
             return None
         from humanoid_sim.transmissions.compliance import link_offset
 
+        n = len(ids)  # the give joints come first in lash_ids, _link_drive and _link_sign
         self._link.zero_()
-        self._link[:, self._link_drive] = link_offset(self._link_sign, self.robot.data.joint_pos.torch[:, self.lash_ids])
+        self._link[:, self._link_drive[:n]] = link_offset(self._link_sign[:n], self.robot.data.joint_pos.torch[:, ids])
         return self._link
 
     def _lash_targets(self) -> None:
