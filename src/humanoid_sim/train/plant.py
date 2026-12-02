@@ -14,7 +14,8 @@ sits between demands and the solver:
   side's velocity, the link's angle reported): see :mod:`humanoid_sim.transmissions.compliance`; a give or a crank spring
   may carry play (``physics.joint_give.play_rad``, ``physics.ankle_compliance.play_rad``), which the plant moves the
   spring's target for every physics step; an ankle's crank springs may carry play in the foot's pitch alone
-  (``physics.ankle_compliance.pitch_play_rad``), and the drive may close on the link for the give and not for the
+  (``physics.ankle_compliance.pitch_play_rad``), with the foot's pitch and roll stiffness
+  set apart (``pitch_stiffness_nm_per_rad``, ``roll_stiffness_nm_per_rad``), and the drive may close on the link for the give and not for the
   cranks (``physics.link_feedback``: a mapping), so the ankle's compliance sits behind what the drive reports;
 * :meth:`RobotPlant.measured` is what the robot's host would read: drive feedback as the drive reports it (its
   position offset included, in whole encoder counts with ±1 count of jitter, velocity in whole motor-encoder
@@ -286,15 +287,21 @@ class RobotPlant:
             raise ValueError("randomizing joint_give_play needs an asset built with joint give")
         if "ankle_spring_play" in used and not self.springs:
             raise ValueError("randomizing ankle_spring_play needs an asset built with ankle compliance")
-        if "ankle_pitch_play" in used and not self.springs:
-            raise ValueError("randomizing ankle_pitch_play needs an asset built with ankle compliance")
+        if used & {"ankle_pitch_play", "ankle_pitch_stiffness", "ankle_roll_stiffness"} and not self.springs:
+            raise ValueError("randomizing ankle_pitch_play and the ankle's mode stiffness needs an asset built with "
+                             "ankle compliance")
+        for name, column in (("ankle_pitch_stiffness", 0), ("ankle_roll_stiffness", 1)):
+            if name in used and not bool(torch.isfinite(self._mode_stiffness_nominal[:, :, column]).all()):
+                raise ValueError(f"randomizing {name} needs its nominal: physics.ankle_compliance."
+                                 f"{name.removeprefix('ankle_').replace('_stiffness', '')}_stiffness_nm_per_rad")
         for s in specs:
-            if s.param in ("joint_give_play", "ankle_spring_play", "ankle_pitch_play") and s.op == "set" \
-                    and s.range[0] < 0:
-                raise ValueError(f"{s.param}: a play is not negative")
-        self._pitch_on = self._pitch_on or "ankle_pitch_play" in used
+            if s.param in ("joint_give_play", "ankle_spring_play", "ankle_pitch_play", "ankle_pitch_stiffness",
+                           "ankle_roll_stiffness") and s.op == "set" and s.range[0] < 0:
+                raise ValueError(f"{s.param}: a play or a stiffness is not negative")
+        self._pitch_on = self._pitch_on or bool(used & {"ankle_pitch_play", "ankle_pitch_stiffness", "ankle_roll_stiffness"})
         if self._pitch_on and "ankle_spring_play" in used:
-            raise ValueError("ankle_pitch_play and ankle_spring_play drive the same springs' targets: use one")
+            raise ValueError("the ankle's mode play and stiffness and ankle_spring_play drive the same springs' targets: "
+                             "use one")
         self._has_play = bool((self._play_nominal > 0).any()) or self._pitch_on \
             or bool(used & {"joint_give_play", "ankle_spring_play"})
         if {"friction", "shape_friction"} <= used:
@@ -503,6 +510,10 @@ class RobotPlant:
             self.pitch_play_rad[env_ids] = self._pitch_play_nominal[env_ids]
             if "ankle_pitch_play" in v:
                 self.pitch_play_rad[env_ids] = v["ankle_pitch_play"][env_ids].to(self.pitch_play_rad.dtype)
+            self.mode_stiffness[env_ids] = self._mode_stiffness_nominal[env_ids]
+            for name, column in (("ankle_pitch_stiffness", 0), ("ankle_roll_stiffness", 1)):
+                if name in v:
+                    self.mode_stiffness[env_ids, :, column] = v[name][env_ids].to(self.mode_stiffness.dtype)
         if "joint_friction_ratio" in v or "joint_friction" in v:
             # The relief follows the static friction in the solver, randomized or not.
             static = v.get("joint_friction", self._nominal_physics["joint_friction"])[env_ids]
@@ -572,33 +583,56 @@ class RobotPlant:
         self._init_pitch_lash(cranks, nominal)
 
     def _init_pitch_lash(self, cranks: list[str], nominal) -> None:
-        """Pitch lash (transmissions/compliance.py, Pitch lash): for each ankle linkage whose two crank springs the asset
-        has, the foot's pitch row of ``J⁻¹`` and pitch column of ``J`` at the standing pose, the two springs' places among
-        the crank springs and their drive signs, and the half play ``pitch_play_rad`` ``[E, A]`` (the profile's
-        ``physics.ankle_compliance.pitch_play_rad``, a number or a mapping by pitch hinge, else none, and what
-        ``ankle_pitch_play`` draws)."""
+        """The ankle's modes (transmissions/compliance.py, Pitch lash and the ankle's modes): for each ankle linkage whose
+        two crank springs the asset has, ``J⁻¹`` and ``J`` at the standing pose, the two springs' places among the crank
+        springs and their drive signs, the squares of ``J``'s columns summed (the foot's stiffness per unit crank
+        stiffness), the half play ``pitch_play_rad`` ``[E, A]`` (the profile's ``physics.ankle_compliance.pitch_play_rad``,
+        a number or a mapping by pitch hinge, else none, and what ``ankle_pitch_play`` draws) and the wanted stiffness of
+        the foot's pitch and roll ``mode_stiffness`` ``[E, A, 2]`` (the profile's ``pitch_stiffness_nm_per_rad`` and
+        ``roll_stiffness_nm_per_rad``, else infinite: the springs' own; what ``ankle_pitch_stiffness`` and
+        ``ankle_roll_stiffness`` draw)."""
         e, dev = self.num_envs, self.device
         linkages = [lk for lk in self.desc.linkages if lk.upper in cranks and lk.lower in cranks]
         self.pitch_joints = [lk.joints[0] for lk in linkages]
         a = len(linkages)
-        rows, columns = [], []
+        inverses, jacobians = [], []
         for lk in linkages:
             q0 = torch.tensor([self.desc.joints[n].standing_offset_rad for n in lk.joints], dtype=torch.float64)
             jac = self.desc.ankle_transmission(lk.side, dtype=torch.float64).jacobian(q0)
-            rows.append(torch.linalg.inv(jac)[0])
-            columns.append(jac[:, 0])
+            inverses.append(torch.linalg.inv(jac))
+            jacobians.append(jac)
         shape = (a, 2)
-        self._pitch_row = (torch.stack(rows) if a else torch.zeros(shape, dtype=torch.float64)).to(dev, torch.float32)
-        self._pitch_column = (torch.stack(columns) if a else torch.zeros(shape, dtype=torch.float64)).to(dev, torch.float32)
-        self._pitch_cols = torch.tensor([[cranks.index(lk.upper), cranks.index(lk.lower)] for lk in linkages],
-                                        device=dev, dtype=torch.long).reshape(shape)
-        self._pitch_sign = torch.tensor([[float(self.desc.drives[lk.upper].sign), float(self.desc.drives[lk.lower].sign)]
-                                         for lk in linkages], device=dev).reshape(shape)
+
+        def stack(items, *tail):
+            return (torch.stack(items) if a else torch.zeros((0, *tail), dtype=torch.float64)).to(dev, torch.float32)
+
+        self._mode_row, self._mode_column = stack(inverses, 2, 2), stack(jacobians, 2, 2)
+        self._mode_sumsq = self._mode_column.square().sum(1)  # [A, 2]
+        self._mode_cols = torch.tensor([[cranks.index(lk.upper), cranks.index(lk.lower)] for lk in linkages],
+                                       device=dev, dtype=torch.long).reshape(shape)
+        self._mode_sign = torch.tensor([[float(self.desc.drives[lk.upper].sign), float(self.desc.drives[lk.lower].sign)]
+                                        for lk in linkages], device=dev).reshape(shape)
         self._pitch_play_nominal = nominal("ankle_compliance", self.pitch_joints, "pitch_play_rad").expand(e, -1).clone()
         self.pitch_play_rad = self._pitch_play_nominal.clone()
-        self._pitch_on = bool((self._pitch_play_nominal > 0).any())
+        knobs = self.profile["physics"].get("ankle_compliance") or {}
+        columns = []
+        for key in ("pitch_stiffness_nm_per_rad", "roll_stiffness_nm_per_rad"):
+            knob = knobs.get(key)
+            values = []
+            for n in self.pitch_joints:
+                v = knob.get(n) if isinstance(knob, dict) else knob
+                v = math.inf if v is None else float(v)
+                if not v > 0:
+                    raise ValueError(f"physics.ankle_compliance.{key} needs a positive value for {n}, not {v!r}")
+                values.append(v)
+            columns.append(torch.tensor(values, device=dev, dtype=torch.float32))
+        self._mode_stiffness_nominal = torch.stack(columns, -1).expand(e, a, 2).clone() if a else torch.zeros(e, 0, 2,
+                                                                                                          device=dev)
+        self.mode_stiffness = self._mode_stiffness_nominal.clone()
+        self._pitch_on = bool((self._pitch_play_nominal > 0).any()) or bool(torch.isfinite(self._mode_stiffness_nominal).any())
         if self._pitch_on and bool((self._play_nominal[:, len(self.give_ids):] > 0).any()):
-            raise ValueError("physics.ankle_compliance.pitch_play_rad and play_rad drive the same springs' targets: use one")
+            raise ValueError("physics.ankle_compliance.pitch_play_rad and the mode stiffness drive the same springs' "
+                             "targets as play_rad: use one")
 
     def _play_nominal_by_param(self) -> dict[str, torch.Tensor]:
         """The nominal play per randomizable parameter ``[E, G]`` and ``[E, C]``."""
@@ -606,6 +640,10 @@ class RobotPlant:
         out = {name: self._play_nominal[:, a:b].clone() for name, (a, b) in columns.items() if b > a}
         if len(self.pitch_joints):
             out["ankle_pitch_play"] = self._pitch_play_nominal.clone()
+            for name, column in (("ankle_pitch_stiffness", 0), ("ankle_roll_stiffness", 1)):
+                nominal = self._mode_stiffness_nominal[:, :, column]
+                if bool(torch.isfinite(nominal).all()):
+                    out[name] = nominal.clone()
         return out
 
     def _link_offset(self) -> torch.Tensor | None:
@@ -623,21 +661,23 @@ class RobotPlant:
     def _lash_targets(self) -> None:
         """The give joints' and crank springs' PD targets for the coming step, from the link's state: the play's clip
         (:func:`~humanoid_sim.transmissions.compliance.lash_target`), written into the step's targets; then the crank
-        springs of an ankle with pitch play get theirs from the foot's pitch
-        (:func:`~humanoid_sim.transmissions.compliance.pitch_lash_target`)."""
+        springs of an ankle with pitch play or mode stiffness get theirs from the foot's pitch and roll
+        (:func:`~humanoid_sim.transmissions.compliance.ankle_mode_target`)."""
         if not len(self.lash_ids) or not self._has_play:
             return
-        from humanoid_sim.transmissions.compliance import lash_target, pitch_lash_target
+        from humanoid_sim.transmissions.compliance import ankle_mode_target, lash_target
 
         data = self.robot.data
         self._targets[:, self.lash_ids] = lash_target(
             data.joint_pos.torch[:, self.lash_ids], data.joint_vel.torch[:, self.lash_ids], self.play_rad,
             self._lash_dt_s).to(self._targets.dtype)
         if self._pitch_on:
-            cols, sign = self._pitch_cols, self._pitch_sign
+            cols, sign = self._mode_cols, self._mode_sign
             theta = data.joint_pos.torch[:, self.spring_ids][:, cols] * sign  # [E, A, 2], the drive frame
             rate = data.joint_vel.torch[:, self.spring_ids][:, cols] * sign
-            target = pitch_lash_target(self._pitch_row, self._pitch_column, theta, rate, self.pitch_play_rad,
+            k = data.joint_stiffness.torch[:, self.spring_ids][:, cols].mean(-1)  # the ankle's two springs share it
+            share = (self.mode_stiffness / (k.unsqueeze(-1) * self._mode_sumsq)).clamp(max=1.0)
+            target = ankle_mode_target(self._mode_row, self._mode_column, theta, rate, self.pitch_play_rad, share,
                                        self._lash_dt_s) * sign
             self._targets[:, self.spring_ids[cols].reshape(-1)] = target.reshape(self.num_envs, -1).to(
                 self._targets.dtype)
