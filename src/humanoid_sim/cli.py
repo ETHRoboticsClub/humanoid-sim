@@ -440,7 +440,7 @@ def cmd_export_truth(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     for frame in args.frames:
-        write_tum(frame_poses(traj, desc.urdf_path, frame), out / f"{frame}.tum")
+        write_tum(frame_poses(traj, desc.urdf_path, frame, welded=desc.unactuated_joints), out / f"{frame}.tum")
     print(json.dumps({"frames": args.frames, "out": str(out), "records": len(traj.records)}))
     return 0
 

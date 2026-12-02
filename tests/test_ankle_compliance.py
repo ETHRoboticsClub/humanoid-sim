@@ -161,7 +161,8 @@ def test_spring_gains_come_from_the_profile_and_are_required(tmp_path):
 
 def test_the_defaults_keep_the_linkage_rigid():
     knobs = load_profile("ethrc_v1")["physics"]["ankle_compliance"]
-    assert knobs == {"stiffness_nm_per_rad": None, "damping_nm_s_per_rad": None, "play_rad": None}
+    assert knobs == {"stiffness_nm_per_rad": None, "damping_nm_s_per_rad": None, "play_rad": None, "pitch_play_rad": None,
+                     "pitch_stiffness_nm_per_rad": None, "roll_stiffness_nm_per_rad": None}
 
 
 def test_spring_knobs_select_cranks_and_draw_per_env():

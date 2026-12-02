@@ -421,6 +421,8 @@ The full table is `PARAMS` in `src/humanoid_sim/randomization/spec.py`. E is the
 | `joint_give_damping` | physics | `[E, G]` | N m s/rad | the profile's, else the description's | Damping of that spring, per joint; positive |
 | `joint_give_play` | device | `[E, G]` | rad | the profile's `physics.joint_give.play_rad`, else none | Half width of the gear play between a drive joint's encoder side and its link, per joint; not negative; redrawn at reset ([drives.md](drives.md#lash-and-the-drives-closing-on-the-link)) |
 | `ankle_spring_play` | device | `[E, C]` | rad | the profile's `physics.ankle_compliance.play_rad`, else none | The same for each crank spring of an asset built with ankle compliance; not negative |
+| `ankle_pitch_play` | device | `[E, A]` | rad | the profile's `physics.ankle_compliance.pitch_play_rad`, else none | Half width of the play in the foot's pitch, per ankle (selector `ankles`, A = 2); not negative; excludes `ankle_spring_play` ([drives.md](drives.md#lash-and-the-drives-closing-on-the-link)) |
+| `ankle_pitch_stiffness`, `ankle_roll_stiffness` | device | `[E, A]` | N m/rad | the profile's `physics.ankle_compliance.pitch_stiffness_nm_per_rad`, `roll_stiffness_nm_per_rad` (required) | The foot's pitch stiffness beyond the play and its roll stiffness, per ankle; positive; at most what the crank springs give |
 | `drive_stiffness` | device | `[E, 22]` | ratio | 1 | Realized P gain over the demanded one |
 | `drive_damping` | device | `[E, 22]` | ratio | 1 | Realized D gain over the demanded one |
 | `torque_limit` | device | `[E, 22]` | ratio | 1 | Scale on the torque-speed envelope and the torque cap |

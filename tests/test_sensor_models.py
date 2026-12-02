@@ -224,7 +224,7 @@ def test_the_zed_imu_declares_measured_noise_at_a_guessed_mount():
 
 def test_the_zed_imu_mounts_on_the_body_the_physics_keeps_its_frame_on():
     desc = Description.load("g1_29dof_with_hand_rev_1_0")
-    mount = Mount.from_urdf(desc.urdf_path, "camera0_camera")
+    mount = Mount.from_description(desc, "camera0_camera")
     bodies = PreparedUrdf(desc, load_profile(desc.robot)).build().body_tree()
     assert mount.link in bodies and mount.link != desc.imu_link()
 
