@@ -88,12 +88,13 @@ def test_the_rigid_asset_is_untouched_and_the_variant_adds_one_tilt_per_joint(de
     pytest.importorskip("pxr")
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
-    rigid = build_asset(desc, profile, tmp_path)
-    assert rigid.parent == asset_dir(desc, profile, tmp_path) == asset_dir(desc, profile, tmp_path, load_tilt=())
-    variant = build_asset(desc, profile, tmp_path, load_tilt=names)
-    assert variant.parent == asset_dir(desc, profile, tmp_path, load_tilt=names) != rigid.parent
-    assert asset_dir(desc, profile, tmp_path, load_tilt=names[::-1]) == variant.parent
-    assert asset_dir(desc, profile, tmp_path, load_tilt=names[:1]) not in (variant.parent, rigid.parent)
+    rigid = build_asset(desc, profile, tmp_path, joint_give=())
+    plain = asset_dir(desc, profile, tmp_path, joint_give=())
+    assert rigid.parent == plain == asset_dir(desc, profile, tmp_path, joint_give=(), load_tilt=())
+    variant = build_asset(desc, profile, tmp_path, joint_give=(), load_tilt=names)
+    assert variant.parent == asset_dir(desc, profile, tmp_path, joint_give=(), load_tilt=names) != rigid.parent
+    assert asset_dir(desc, profile, tmp_path, joint_give=(), load_tilt=names[::-1]) == variant.parent
+    assert asset_dir(desc, profile, tmp_path, joint_give=(), load_tilt=names[:1]) not in (variant.parent, rigid.parent)
     # Its own asset, neither the give's nor the same joints' give.
     assert asset_dir(desc, profile, tmp_path, joint_give=names) not in (variant.parent, rigid.parent)
     assert asset_dir(desc, profile, tmp_path, joint_give=names, load_tilt=names) not in (
