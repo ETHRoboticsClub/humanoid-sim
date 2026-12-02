@@ -1,7 +1,7 @@
 """The ankle's modes on the crank springs, on Kamino at the training plant's 5 ms step: the foot's pitch is a spring of its own
 stiffness beyond a small gap and its roll a spring of its own, whatever the two cranks' springs would tie them to; with the
 cranks not closing on the link the drive's readings do not see any of it while the foot does; both feet on the floor, a load
-that goes from one way to the other gives the softer ankle (the left, 76 against 190 N m/rad) the larger tilt; and the plant stays
+that goes from one way to the other gives the softer ankle (the left, a soft zone of 34 mrad half width and 116 N m/rad, against 2.5 mrad and 188) the larger tilt; and the plant stays
 stable at the ends of the ranges under a shaking load.
 
 The first two hang the V1 by its base without gravity, hold the cranks with their drives' baseline PD and put a static torque on
@@ -17,8 +17,8 @@ from conftest import built_usd
 from humanoid_sim.devices.demand import DriveDemand
 
 PERIOD_NS = 5_000_000  # the training plant's Kamino step
-PLAY = {"l": 0.0025, "r": 0.0025}  # test inputs: the half play of each ankle's pitch, rad
-PITCH = {"l": 76.0, "r": 190.0}  # test inputs: each ankle's pitch stiffness beyond the play, N m/rad
+PLAY = {"l": 0.034, "r": 0.0025}  # test inputs: the half play of each ankle's pitch, rad
+PITCH = {"l": 116.0, "r": 188.0}  # test inputs: each ankle's pitch stiffness beyond the play, N m/rad
 ROLL = {"l": 455.0, "r": 260.0}  # test inputs: each ankle's roll stiffness, N m/rad
 DAMPING = 0.5  # test input: the springs' damping, N m s/rad
 # Hinge torques (pitch, roll), N m, the same on both ankles: none, toes up, toes down, roll one way, roll the other.
@@ -158,6 +158,26 @@ def test_the_foot_plays_in_pitch_and_is_a_spring_in_roll_and_the_readings_see_ne
 
 
 @pytest.mark.physics
+def test_the_lean_sweeps_signature_the_left_takes_up_its_soft_zone_within_a_newton_metre_then_springs():
+    """The robot's lean sweep (ankle_fit.json): the left ankle takes up about 4 deg within about 1 N m, then 116 N m/rad; the
+    right is a plain spring of 188 N m/rad with next to no play."""
+    _cuda()
+    state = _hang({"ankle_compliance": False}, loads=((-1.0, 0.0), (1.0, 0.0), (4.0, 0.0)))
+    assert state["truth"].joint_vel.abs().max() < 0.05, "not settled"
+    left, right = _per_side(state)
+    for side, soft in ((left, True), (right, False)):
+        d = side["deflection"][:, 0]
+        zone, spring = float(d[1] - d[0]), float(d[2] - d[1])
+        print(f"[lean] {side['side']}: +-1 N m moves the foot {zone * 57.2958:.2f} deg, 1 to 4 N m a further {spring * 57.2958:.2f} deg"
+              f" ({3.0 / spring:.0f} N m/rad)")
+        assert spring == pytest.approx(3.0 / PITCH[side["side"]], rel=0.25)  # then the spring
+        if soft:
+            assert 3.0 < zone * 57.2958 < 6.0  # about 4 deg of soft zone and the spring's share of 2 N m, within 1 N m
+        else:
+            assert zone < 0.03  # a few mrad of play and the spring's share of 2 N m
+
+
+@pytest.mark.physics
 def test_the_modes_are_randomized_per_ankle_and_reach_the_foot():
     _cuda()
     from humanoid_sim.randomization import ParamSpec
@@ -204,8 +224,8 @@ def test_both_feet_on_the_floor_a_load_the_other_way_tilts_the_side_with_more_pl
     """The structure's signature: with both feet flat on the floor, a load taken from one way to the other (a pitch torque on
     both ankle hinges, ``LOAD`` N m each way; the floor takes it as the foot's moment, the springs as the shank's) moves each
     ankle's unobserved tilt (the foot's deflection past the pose the cranks' readings imply: what the torso's IMU shows beyond
-    the joint encoders' forward kinematics on that chain) by the small gap and the pitch spring beyond it, so the left ankle (76
-    N m/rad) tilts about twice as far as the right (190)."""
+    the joint encoders' forward kinematics on that chain) by the small gap and the pitch spring beyond it, so the left ankle (a
+    34 mrad soft zone, then 116 N m/rad) tilts several times as far as the right (2.5 mrad, then 188)."""
     _cuda()
     from humanoid_sim.model.poses import initial_pose
     from humanoid_sim.sim import SimCore
@@ -259,7 +279,7 @@ def test_both_feet_on_the_floor_a_load_the_other_way_tilts_the_side_with_more_pl
         print(f"[floor] the left ankle tilts {float((moved['l'] - moved['r']).mean()) * 57.2958:.2f} deg more than the right "
               f"(left {float(moved['l'].mean()) * 57.2958:.2f}, right {float(moved['r'].mean()) * 57.2958:.2f} deg)")
         ratio = moved["l"] / moved["r"]
-        print(f"[floor] left over right: {ratio.tolist()} (the pitch stiffnesses' ratio {PITCH['r'] / PITCH['l']:.2f})")
-        assert ((ratio > 1.8) & (ratio < 3.2)).all()  # about twice the forward give on the left
+        print(f"[floor] left over right: {ratio.tolist()}")
+        assert (ratio > 2.5).all()  # the soft zone and the softer spring: far more give on the left
     finally:
         sim.close()
