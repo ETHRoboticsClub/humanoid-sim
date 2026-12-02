@@ -1,0 +1,149 @@
+# Cloud deployment overlay for a single NVIDIA GPU (Ada or Blackwell).
+services:
+  sonic-engines:
+    pull_policy: missing
+    extends:
+      file: ${CONTROLS_DIR:?Run sky/cluster/compose.sh}/compose.yaml
+      service: sonic-engines
+    network_mode: none
+    image: ${ETHRC_IMAGE:?Run sky/cluster/compose.sh}
+    # Exactly the reserved GPU: the robot's NVIDIA runtime and NVIDIA_VISIBLE_DEVICES=all would
+    # expose every GPU of the host.
+    runtime: runc
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      NVIDIA_VISIBLE_DEVICES: !reset null
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  core-body:
+    pull_policy: missing
+    depends_on:
+      humanoid-sim:
+        condition: service_healthy
+        restart: true
+    build:
+      target: simulation-gpu
+    cap_add: [SYS_NICE, IPC_LOCK]
+    ulimits:
+      rtprio: 99
+      memlock: -1
+  loop-host:
+    pull_policy: missing
+    volumes:
+    - sonic-engines:/var/cache/ethrc/sonic-engines:ro
+    - sonic-gpu:/run/ethrc/sonic-gpu
+    cap_add: [SYS_NICE, IPC_LOCK]
+    ulimits:
+      rtprio: 99
+      memlock: -1
+    environment:
+      # The native simulator's LOOP_RT_PRIORITY, below the body's control thread.
+      LOOP_HOST_RT_PRIORITY: '20'
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  humanoid-sim:
+    pull_policy: missing
+    cap_add: [SYS_NICE, IPC_LOCK]
+    ulimits:
+      rtprio: 99
+      memlock: -1
+    # Asset and CUDA compilation precede the plant segment on a cold machine.
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - >-
+        import sys; from humanoid_sim.runtime.abi import plant_abi as abi;
+        segment = abi.Segment.open(sys.argv[1], max_heartbeat_age_ns=abi.HEARTBEAT_TIMEOUT_NS);
+        segment.close()
+      - /run/hsim/plant
+      interval: 5s
+      timeout: 3s
+      start_period: 300s
+      retries: 3
+  humanoid-sim-sensors:
+    pull_policy: missing
+    environment:
+      HSIM_RENDER_WINDOW: '1'
+      DISPLAY: ':99'
+      XAUTHORITY: /display/Xauthority
+      NVIDIA_DRIVER_CAPABILITIES: compute,graphics,utility,display
+    volumes:
+    - /tmp/.X11-unix:/tmp/.X11-unix:ro
+    - /var/lib/ethrc-sim/display:/display:ro
+  novnc:
+    pull_policy: missing
+    build:
+      context: ${HSIM_CLUSTER_DIR:?Run sky/cluster/compose.sh}/display
+    image: ${ETHRC_NOVNC_IMAGE:?Run sky/cluster/compose.sh}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    tmpfs:
+    - /tmp:rw,nosuid,mode=1777
+    volumes:
+    - /tmp/.X11-unix:/tmp/.X11-unix:ro
+    - /var/lib/ethrc-sim/display:/display:ro
+    ports:
+    - 127.0.0.1:6080:6080
+  robot-api:
+    pull_policy: missing
+    volumes:
+    - sonic-engines:/var/cache/ethrc/sonic-engines:ro
+    environment:
+      ROBOT_API_RENDER_VIEW_URL: http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale
+  ingress:
+    volumes:
+    - ${CONTROLS_DIR:?Run sky/cluster/compose.sh}/containers/ingress/cloud.json:/etc/envoy/envoy.json:ro
+    ports: !override
+    - 127.0.0.1:8082:8082
+    - 127.0.0.1:8083:8083
+  ingress-tls:
+    pull_policy: missing
+  policy-install:
+    pull_policy: missing
+  rtx-cameras:
+    pull_policy: missing
+  humanoid-sim-viewer:
+    pull_policy: missing
+    # view-runtime needs CUDA for Newton kinematics; without a GPU it stalls on
+    # CPU and Rerun never shows the robot.
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  teleop:
+    pull_policy: missing
+  sonic-teleop:
+    pull_policy: missing
+  decoupled-inference-bridge:
+    pull_policy: missing
+  identification:
+    pull_policy: missing
+volumes:
+  sonic-engines:
+  sonic-gpu:
