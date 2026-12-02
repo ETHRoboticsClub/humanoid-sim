@@ -93,6 +93,10 @@ def main():
     ap.add_argument("--ankle-spring", type=float, default=150.0, help="N m/rad per crank (give_ankle)")
     ap.add_argument("--ankle-damping", type=float, default=0.3, help="N m s/rad per crank (give_ankle)")
     ap.add_argument("--out", default="outputs/floor")
+    ap.add_argument("--source", choices=("drive", "command"), default="drive",
+                    help="drive: each drive's recorded position demand (0x6062); command: COMMAND frames + command path")
+    ap.add_argument("--rope-scales", default="0,1", help="comma list: each start runs once per scale of the rope estimate")
+    ap.add_argument("--tag", default="")
     args = ap.parse_args()
 
     from humanoid_sim.model.asset import asset_dir, asset_meta, load_profile
@@ -127,10 +131,13 @@ def main():
         while t + steps * period < w["end"] and len(envs) * 2 < args.max_envs:
             envs.append((w, t))
             t += int(args.stride_s * 1e9)
+    scales = [float(x) for x in args.rope_scales.split(",")]
+    S_ = len(scales)
+    envs = envs[: max(1, args.max_envs // S_)]
     if not envs:
         print("[floor] no starts in this group"); return
     n = len(envs)
-    E = 2 * n  # env i: no rope; env n + i: the estimated rope
+    E = S_ * n  # env s * n + i: start i with the rope estimate scaled by scales[s]
 
     from humanoid_sim.model.kinematics import RobotKinematics, _collision_points
     from humanoid_sim.replay.exc import sample_linear
@@ -238,19 +245,35 @@ def main():
     lat = command_latency_ns(sim)
     cmds = {}
     for w, _ in envs:
-        if id(w["cap"]) not in cmds:
-            cmds[id(w["cap"])] = drive_commands(w["cap"], desc, drives)
+        if args.source == "command" and id(w["cap"]) not in cmds:
+            c = drive_commands(w["cap"], desc, drives)
+            if w["rec"].get("yaw_sign", 1) < 0:  # recorded before the torso yaw sign fix (robot, 11-30)
+                raise SystemExit("this bag's yaw command is mirrored against the description: use --source drive")
+            cmds[id(w["cap"])] = c
+
+    t0s_all = np.array([t for _, t in envs], dtype=np.int64)
+
+    DEM = None
+    if args.source == "drive":  # every env's demand at every step start, sampled once
+        DEM = np.zeros((n, steps, len(drives)))
+        for i, (w, t) in enumerate(envs):
+            pdo = w["cap"].pdo()
+            ts = t + np.arange(steps) * period
+            DEM[i] = np.stack([sample_linear(pdo[d].t_ns, pdo[d]["position_demand_rad"], ts) for d in drives], 1)
 
     def targets_at(tt):
         out = np.zeros((n, len(drives)))
+        if DEM is not None:
+            k = int(round((tt[0] - t0s_all[0]) / period))
+            return np.concatenate([DEM[:, min(k, steps - 1)]] * S_)
         for i, (w, _) in enumerate(envs):
             c = cmds[id(w["cap"])]
             k = max(int(np.searchsorted(c.t_ns, tt[i] - lat, side="right")) - 1, 0)
             out[i] = c.position_rad[k]
-        return np.concatenate([out, out])
+        return np.concatenate([out] * S_)
 
     robot = sim.backend.robot
-    two = lambda a: np.concatenate([a, a])  # noqa: E731
+    two = lambda a: np.concatenate([a] * S_)  # noqa: E731
     root = np.concatenate([np.stack([np.zeros(n), np.zeros(n), base_z], 1), att0], 1)
     root_vel = np.concatenate([vel, omega_w], 1)
     ids = torch.arange(E, device=dev)
@@ -266,14 +289,18 @@ def main():
     plant.reset(ids, DriveDemand.pd(torch.as_tensor(targets_at(t0s), dtype=dt, device=dev), kpE, kdE))
     sim.t_ns = 0
 
-    # the rope: the estimated tension over the horizon, 8 breakpoints, on the shoulders (profile harness)
+    # the rope: the estimated tension over the horizon (scaled), 8 breakpoints, on the shoulders (profile harness)
     harness = sim.profile["support"]["harness"]
-    for i, (w, t) in enumerate(envs):
-        rope = w["rec"]["rope"]
-        ts = np.linspace(0, args.horizon_s, 8)
-        T = np.interp(t + ts * 1e9, rope["t_ns"], rope["T_n"])
-        sim.gantry.hang_tension(torch.tensor([n + i], device=dev), 0, [(float(a), float(max(b, 0.0))) for a, b in zip(ts, T)],
-                                attachment_bodies=harness["shoulders"])
+    for s, scale in enumerate(scales):
+        if scale <= 0:
+            continue
+        for i, (w, t) in enumerate(envs):
+            rope = w["rec"]["rope"]
+            ts = np.linspace(0, args.horizon_s, 8)
+            T = scale * np.interp(t + ts * 1e9, rope["t_ns"], rope["T_n"])
+            sim.gantry.hang_tension(torch.tensor([s * n + i], device=dev), 0,
+                                    [(float(a), float(max(b, 0.0))) for a, b in zip(ts, T)],
+                                    attachment_bodies=harness["shoulders"])
 
     # ---- step ------------------------------------------------------------------------------------------------
     D = len(drives)
@@ -292,7 +319,7 @@ def main():
         sim_att[:, k] = pose[:, 3:].float().cpu().numpy()
         sim_z[:, k] = pose[:, 2].float().cpu().numpy()
         sim_gyro[:, k] = robot.data.root_com_ang_vel_b.torch.float().cpu().numpy()
-    print(f"[floor] {args.variant} group {args.group}: {E} envs x {steps} steps in {time.time() - wall:.1f} s", flush=True)
+    print(f"[floor] {args.variant}{args.tag} group {args.group}: {E} envs x {steps} steps in {time.time() - wall:.1f} s", flush=True)
     for i, (w, t) in enumerate(envs):
         tm = t + (np.arange(steps) + 1) * period
         pdo = w["cap"].pdo()
@@ -300,7 +327,9 @@ def main():
         qa, ga = imu_at(w, tm)
         real_att[i], real_gyro[i] = qa, ga
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(out / f"floor_{args.variant}_g{args.group}.npz", sim_pos=sim_pos, real_pos=real_pos,
+    np.savez_compressed(out / f"floor_{args.variant}{args.tag}_g{args.group}.npz", sim_pos=sim_pos, real_pos=real_pos,
+                        rope_scales=np.array(scales), source=args.source, ankle_spring=args.ankle_spring,
+                        ankle_damping=args.ankle_damping,
                         sim_att=sim_att, sim_gyro=sim_gyro, sim_z=sim_z, real_att=real_att, real_gyro=real_gyro,
                         drives=np.array(drives), bag=np.array([w["rec"]["id"] for w, _ in envs]), t_start=t0s,
                         base_z0=base_z, vel0=vel, stance=stance, period_ns=period, latency_ns=lat,

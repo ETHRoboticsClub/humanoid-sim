@@ -1,7 +1,7 @@
 # Floor rollouts of V1 robot bags in Kamino at 5 ms (exp: gantry world model, step 1). The bags and windows are
 # copied to ~/data by rsync after launch; the job waits for ~/data/ready (up to 60 min), so the node never idles.
 #   sky launch -y -d -c hs-floor -i 10 --down sky/floor_rollout.sky.yaml
-name: humanoid-sim-floor-rollout
+name: humanoid-sim-floor-fit
 workdir: .
 
 resources:
@@ -20,4 +20,4 @@ run: |
   set -uo pipefail
   for i in $(seq 1 120); do [ -f "$HOME/data/ready" ] && break; sleep 30; done
   [ -f "$HOME/data/ready" ] || { echo "no data after 60 min"; exit 1; }
-  bash scripts/floor_rollout.sh 2>&1 | tee "$HOME/floor.log"
+  bash scripts/${SCRIPT:-floor_rollout.sh} 2>&1 | tee "$HOME/floor.log"
