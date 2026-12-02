@@ -83,14 +83,8 @@ devices:
     publish_delay_ns: 2240000
     cycles: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     probability: [804, 4716, 15063, 11853, 2482, 500, 259, 89, 28, 20]  # counts of 35,814, normalized on load
-  # The body IMU's mount: the chip's rotation from the description's imu_joint, a rotation vector in chip axes (the
-  # sensor's rotation in its mount, ImuDelivery.misalignment: a sample is R(this) times the ideal one). From the V1's
-  # accelerometer at rest on the gantry's bars (2026-11-05, docs/sensors.md): the chip reads the torso 1.94 deg
-  # pitched forward and 0.10 deg low on the right, a phone on the shoulders 0.94 deg and 0.57 deg, so the chip sits
-  # 1.0 deg in pitch (about chip y) and 0.5 deg in roll (about chip z) off the URDF's mount; gravity does not show yaw
-  # (0). Unconfirmed until Controls' IMU mount calibration measures it. Applied in training and in the runtime,
-  # under any randomized imu_misalignment.
-  imu_mount: {misalignment_deg: [0.0, 1.0, -0.5]}
+  # No imu_mount (the chip's rotation in its mount): the IMU's measured tilt (docs/sensors.md) is not applied here,
+  # because learning's training plant carries the IMU pitch from its static fit, and a tilt here would add to it.
   # What a drive's feedback carries that the quantization (above) does not: torque noise (Nm, before the rounding to
   # mNm). The same captures, windows of 100 PDO samples (0.5 s) in which a drive's position stayed within 2 counts: 65
   # windows of HEJ90 drives, 16 of HEJ70, 35 of HEJ50; median over windows of the standard deviation of the torque
