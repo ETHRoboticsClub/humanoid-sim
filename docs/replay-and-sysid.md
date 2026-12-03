@@ -58,7 +58,7 @@ Captures come from the robot API's actuator identification: the `RUN_EXCITATION`
 This is what the code here needs from a capture:
 
 - The robot hangs on the gantry with its feet unloaded. The identification profiles require gantry support. The replay keeps the base's position fixed and at most turns it as the IMU recorded, so it assumes that nothing but the gantry holds the robot.
-- The gains stay the same for the whole capture. `ExcitationCapture.gains()` refuses a capture whose raw gains at the end differ from those at the start. The excitation never changes gains itself; set non-baseline gains with `SET_ACTUATOR_GAINS` before the run. Every replay runs the solver PD at the capture's own gains (`solver_gains_of` in `src/humanoid_sim/replay/replay.py`), so the target shaping, which is only guaranteed stable up to twice the solver gains (`outside_stable_region` in `src/humanoid_sim/devices/shaping.py`), is not stretched by a capture that runs the drives above their baseline.
+- The gains stay the same for the whole capture. `ExcitationCapture.gains()` refuses a capture whose raw gains at the end differ from those at the start. The excitation never changes gains itself; set non-baseline gains with `SET_ACTUATOR_GAINS` before the run. Every replay runs the solver PD at the capture's own gains (`solver_gains_of` in `src/humanoid_sim/replay/replay.py`; `--solver-gains baseline` instead runs the training plant's default scheme, for comparison), so the target shaping, which is only guaranteed stable up to twice the solver gains (`outside_stable_region` in `src/humanoid_sim/devices/shaping.py`), is not stretched by a capture that runs the drives above their baseline.
 - The capture is complete. A run the robot API ramped down early is stored with `complete: false`, and `ExcitationCapture` refuses it; explicit `--partial` fits completed sweeps only.
 - The IMU stream has no gaps in `source_seq`. The moving-base modes rebuild the IMU sample times from the sequence and raise on a gap. A fixed-base replay does not read the IMU.
 - Every drive in the description has rows in `pdo_feedback.csv` with `position_demand_rad` filled in.
@@ -97,6 +97,7 @@ A replay (`replay()`, `_prepare()` and `_run()` in `src/humanoid_sim/replay/repl
 | `--duration` | the whole capture | Replay only the first this many seconds |
 | `--base` | `yaw` | `yaw`, `orientation` or `fixed`; see below |
 | `--demand-delay-ms` | 0 | Apply each recorded demand this many ms after its stamp; a negative value applies it before. A delay estimate can be obtained through humanoid-learning. |
+| `--solver-gains` | `capture` | The solver PD's gains: the capture's own, or `baseline`: the description's baseline gains with the capture's target-shaped on top, as the training plant runs by default. Its gain warnings are then reported in `solver_gain_support`, not refused, and the result directory ends in `_gains-baseline`. |
 | `--out` | `outputs/replay` | Parent directory of the result |
 
 ### Base modes
