@@ -23,11 +23,11 @@ fi
 if has picks; then
   for i in $(seq 0 $((N - 1))); do
     python real2sim/sim/pick.py --scene "$OUT/station/station.json" --out "$OUT/picks/run_$i" \
-      > "$OUT/picks/run_$i.log" 2>&1 || { echo "run_$i failed:"; tail -30 "$OUT/picks/run_$i.log"; failed=1; }
+      > "$OUT/picks/run_$i.log" 2>&1 || { echo "run_$i failed:"; tail -30 "$OUT/picks/run_$i.log"; failed=1; break; }
     tail -1 "$OUT/picks/run_$i.log"
   done
 fi
-if has render; then
+if has render && [ $failed = 0 ]; then
   python real2sim/sim/pick.py --scene "$OUT/station/station.json" --out "$OUT/picks/render" --render \
     > "$OUT/picks/render.log" 2>&1 || { echo "render failed:"; tail -40 "$OUT/picks/render.log"; failed=1; }
   tail -1 "$OUT/picks/render.log"
