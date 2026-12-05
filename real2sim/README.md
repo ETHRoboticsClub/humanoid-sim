@@ -1,0 +1,105 @@
+# Real2Sim for the G1
+
+Turning a G1 recording (head MID-360 LiDAR, head camera, GLIM poses) into a scene humanoid-sim loads: static
+collision, the room's look, and objects with their own physics. This folder is the team's first version of the
+Real2Sim brief: A (static scene), B (movable objects) and C (assemble and check in the sim).
+
+Everything here works in one frame: GLIM's odom frame turned so that the floor is z = 0, in metres. Camera poses are
+GLIM's LiDAR poses times the fixed LiDAR-to-camera transform of the recording's /tf_static (both sensors are on the
+torso), so cameras, LiDAR map, collision and objects share that frame without any registration step.
+
+## Steps
+
+| Step | Script | Runs on | In | Out |
+|---|---|---|---|---|
+| A1 ingest | `ingest.py` | laptop CPU (45 s for 200 s of walk) | rosbag2 + GLIM trajectory | undistorted frames with poses (frames.json, transforms.json, COLMAP text), deskewed sweeps, 3 cm map, LiDAR trajectory |
+| A2 alignment | `check_alignment.py` | laptop CPU | the dataset | LiDAR-on-image overlays, an edge score (px), optional rotation/time-offset search |
+| A3 static map | `lidar_map.py` | laptop CPU (1 min) | the sweeps | static and moved returns (free-space carving), floor flatness, surface heights |
+| A4 collision | `collision.py` | laptop CPU | the static map | convex pieces (world/hulls.py .npz) via the #154 fitter, a room USD with a spawn point |
+| A5 splat | `splat/`, `sky/splat.sky.yaml` | GPU node (L4, 30 min) | the dataset | a 3DGS PLY (gsplat 1.5.3) trained with the GLIM poses fixed and the LiDAR as depth, scored on held-out frames, as USD (details: `splat/README.md`) |
+| C station + pick | `sim/`, `sky/pick.sky.yaml` | GPU node (Kit image) | the hangar splat + a prop | a saved station scene, a scripted Dex3 pick, renders |
+
+Trajectories ingest.py takes (GLIM is the SLAM we use):
+
+- GLIM's own `odom.csv` (the MID-360 IMU frame), as the offline GLIM runs write it;
+- a TUM file of any frame of the recording's /tf tree (`--trajectory-frame nav_base`, `lidar`, `imu`); a base
+  frame is carried to the LiDAR through the live waist joints in /tf;
+- `bag:/slam/odometry`: the robot's live GLIM odometry recorded in the same bag (its child frame is the tracked
+  frame). On capture day this needs no offline SLAM run.
+
+Set up nothing: every script runs with `uv run --no-project` and the packages its docstring lists, without
+installing humanoid-sim (collision.py needs `PYTHONPATH=src` for world/hulls.py and world/room.py).
+
+```sh
+D=~/Documents/ETHRC/results/real2sim/z18   # outputs stay out of git
+uv run --no-project --python 3.12 --with 'rosbags>=0.11,<0.12' --with numpy --with scipy \
+    --with opencv-python-headless --with zstandard python real2sim/ingest.py BAG odom.csv --out $D
+uv run --no-project --python 3.12 --with numpy --with scipy --with opencv-python-headless \
+    python real2sim/check_alignment.py $D --frames 40 --window 2.0 [--search]
+uv run --no-project --python 3.12 --with numpy --with scipy python real2sim/lidar_map.py $D \
+    [--surface table:X0,X1,Y0,Y1]
+PYTHONPATH=src uv run --no-project --python 3.12 --with numpy --with scipy --with scikit-image --with trimesh \
+    --with coacd --with usd-core --with pyyaml python real2sim/collision.py $D [--crop X0,X1,Y0,Y1]
+```
+
+## First results: the 11-18 G1 walk (no new capture)
+
+The 202 s walk from HF `ETHRC/live-g1-dataset` (branch `zed-camera-loop`) goes through the ETHRC hangar and
+the rooms next to it: ZED-M left eye (greyscale, fisheye, 30 Hz), MID-360 (10 Hz), /tf with the waist joints, and
+GLIM's offline odometry from 11-18.
+
+| Check | Result |
+|---|---|
+| Ingest | 1971 sweeps, 28.2 M returns, 594 frames kept at 3 Hz (75 held out), 45 s on a laptop |
+| Floor fit | GLIM odom.csv: tilt 0.79 deg removed, floor within 4.4 cm (p50) / 8 cm (p95) of one plane over the 145 m loop. The floor node's re-levelled nav_base trajectory: 2.0 / 6.1 cm |
+| Same frames, two routes | odom.csv (IMU frame) vs re-levelled nav_base TUM through /tf: camera centres agree to 3.3 cm p50, 8.4 cm p95, rotations to 1.0 deg p50 (the re-levelling's own corrections) |
+| LiDAR on image | edge score 16.4 px at the nominal (uncalibrated) mount; a search finds -2.65 deg about the camera's x axis at 14.6 px (a weak signal: the inverted MID-360 sees the floor and furniture below the camera, little of what is above). The splat confirms it: +0.5 and +0.6 dB held-out in two pairs of runs. `ingest.py --camera-rotation-deg -2.65 0 0` applies it |
+| Collision cleanups | heights are taken above a 0.5 m local floor map (the mapped floor wanders 0-17 cm, p5-p95); nothing is solid within 0.3 m of the walked path up to 1.4 m (1554 cells cleared: floor ghosts from drift) |
+| Splat (75 held-out frames) | PSNR 20.1, SSIM 0.80, LPIPS 0.39 with the whole LiDAR map as start points, the LiDAR as a depth loss and the camera turned -2.65 deg; 14.7 from 300 k start points without depth (floaters in front of the training cameras). 61 % of the opaque Gaussians lie within 10 cm of the LiDAR map: metric, no rescaling |
+| Moved things | free-space carving takes out 2.2 M of 28.2 M returns: the operator's trail along the path, and ghosts of furniture from odometry drift between the outbound and return legs (no loop closure in GLIM's odometry) |
+| Collision (24 x 26 m crop, 0.1 m cells, CoACD 0.3) | re-levelled nav_base route: 406 convex pieces, 97.0 % of the static returns within 3 cm of a piece (98.8 % within 10 cm), a spawn on the path accepted by Room.load, 80 s on a laptop. odom.csv route: 491 pieces, 94.9 % within 3 cm. 72 % of the hulls' surface lies over 10 cm from any return: hulls fill in what the LiDAR did not see |
+
+What this walk cannot test: colour (the eye is grey), a graspable object, measured heights (nothing was measured),
+and loop-closed poses (GLIM ran without global mapping).
+
+## C: the table station and the scripted pick (on master's hangar splat)
+
+`sim/` builds the hangar table station as a saved scene (room USD with the splat and a spawn point, the prop's
+object file, a manifest with digests) and runs a scripted Dex3 pick with the pelvis fixed, MJWarp at a 5 ms period.
+Results (L4, 2026-12-05): 5 of 5 picks from the reopened scene, can lifted 14.5 cm and held 2 s without slip, palm,
+index, middle and thumb in contact; the can's final position spreads 0.1 mm over the 5 runs. The can slides about
+3.8 cm and tips 6 deg as the fingers close. The head D435 sees table, can and hand; the ZED Mini looks over the table
+and misses the can. The room's collision there is only the table slab and the floor; `build_station.py --hulls`
+merges a fitted collision file such as collision.py's.
+
+```sh
+GH_TOKEN="$(gh auth token)" sky launch -y -d -c r2s-pick -i 10 --down --secret GH_TOKEN real2sim/sky/pick.sky.yaml
+```
+
+## Capture for the shared benchmark
+
+One small area of the hangar with a table and one graspable object, about a minute, overlapping views of both.
+
+- Unit env: `ETHRC_CAMERA_ZED_LEFT_COLOR=1` (the ZED's left eye in colour, bgr8, on the same topic), SLAM on with
+  GLIM, so `/slam/odometry` is live.
+- Topics: `/sensors/mid360/points`, `/sensors/mid360_imu/imu`, `/sensors/camera0_left/image_raw`,
+  `/sensors/camera0_left/camera_info`, `/tf`, `/tf_static`, `/slam/odometry`; per-message zstd. No
+  `/rt/*` topics. The dashboard's raw capture (512 MiB cap) fills in seconds with colour images, so record with
+  an explicit topic list.
+- Path: stand 1.5-2 m from the table, walk slowly around it once with the head turned to it, then a slower close pass
+  (the LiDAR sees the tabletop from about 1 m). Keep people out of the camera's view.
+- Measure by hand: table height, the object's dimensions and its position on the table (held-out checks).
+- Check before comparing methods: ingest.py, then check_alignment.py (edge score, overlays) and coverage of the
+  table in frames.json.
+
+Open: the camera-to-LiDAR transform is the description's design value (humanoid-urdf #78 added pitch and roll mount
+joints) plus the -2.65 deg turn check_alignment.py --search and the splat agree on; a target-based calibration would
+settle it.
+
+## Not done yet
+
+- B beyond the LiDAR fit: masks of the object in the images (to seed objects.py's box and to cut the object out of
+  the splat), a mesh or splat of the object itself, mass from a scale.
+- C on our own scene: the station and pick run on master's hangar splat; the 11-18 room (collision.py's room.usda,
+  the splat's USD) is not assembled into a pick scene yet, and the USD was not opened in Kit.
+- A comparison of collision.py's pieces with the hangar collision on master (same hall, other frame).

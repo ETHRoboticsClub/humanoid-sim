@@ -1,0 +1,76 @@
+# A GPU node for the real2sim table station (part C): humanoid-sim's kitless and Kit images (as sky/rtx.sky.yaml),
+# the checkout (sky launch from its root) as workdir, humanoid-urdf cloned at the repo's pin, the hangar's files from the portable sources bucket.
+# The job runs real2sim/sim/run_station.sh in the Kit image (the station's saved scene, N picks from it, one rendered
+# pick, the summary), then real2sim/sky/post.sh on the host (videos, and everything to S3).
+#   sky launch -y -d -c r2s-pick -i 10 --down --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
+#   sky exec r2s-pick -d --env STAGES="picks summary" --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
+# RTX needs RT cores (L4, L40S); Kit wants 32 GB of host memory. Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/
+# real2sim-pick/<RUN_ID>/ (post.sh prints presigned links to the videos and stills).
+name: real2sim-pick
+workdir: .  # run sky launch from the repository's root
+
+resources:
+  infra: aws
+  accelerators: {L4:1, L40S:1}
+  cpus: 4+
+  memory: 32+
+  disk_size: 200
+
+file_mounts:
+  /data/hangar: s3://ethrc-g1-sim-sources-e7b63a50/hangar
+
+secrets:
+  GH_TOKEN: null
+
+envs:
+  URDF_PIN: 4e09713fd1b05db523a6e9f9b235ca30d2ada4b1  # third_party/humanoid-urdf at origin/master
+  N: "5"
+  STAGES: "asset station picks render summary"
+  RUN_ID: ""
+  # On a failure the job waits this long (s) before it ends, so a fixed job can be queued with sky exec and this one
+  # cancelled without the cluster going idle and down (and the images built again).
+  HOLD_ON_FAIL_S: "1200"
+  ARTIFACTS: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-pick
+
+setup: |
+  set -euo pipefail
+  nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+  for i in 1 2 3 4 5; do  # a fresh node's unattended upgrades can hold the apt lock for a while
+    sudo apt-get update -q > /dev/null && sudo apt-get install -yq --no-install-recommends ffmpeg python3-venv > /dev/null \
+      && break
+    sleep 30
+  done
+  command -v ffmpeg
+  [ -x "$HOME/awsv/bin/aws" ] || { python3 -m venv "$HOME/awsv" && "$HOME/awsv/bin/pip" install -q awscli; }
+  if [ ! -d "$HOME/humanoid-urdf/.git" ]; then
+    git clone -q "https://x-access-token:${GH_TOKEN}@github.com/ETHRoboticsClub/humanoid-urdf.git" "$HOME/humanoid-urdf"
+  fi
+  git -C "$HOME/humanoid-urdf" fetch -q origin && git -C "$HOME/humanoid-urdf" checkout -q "$URDF_PIN"
+  cd "$HOME/sky_workdir"
+  sudo docker build -q -t humanoid-sim:local -f docker/Dockerfile . | tail -1
+  sudo docker build -q -t humanoid-sim:kit -f docker/Dockerfile.kit --build-arg BASE_IMAGE=humanoid-sim:local . | tail -1
+  sudo docker image ls humanoid-sim
+  ls -la /data/hangar
+
+run: |
+  set -uo pipefail
+  cd "$HOME/sky_workdir"
+  git -C "$HOME/humanoid-urdf" checkout -q "$URDF_PIN"
+  mkdir -p outputs "$HOME/cache/kit" "$HOME/cache/warp" "$HOME/cache/nvidia" "$HOME/cache/nv" "$HOME/cache/hsim" \
+    "$HOME/outputs" third_party/humanoid-urdf
+  # Outputs live on the host's home, so a new job (a re-synced workdir) keeps the station and the asset.
+  sudo docker run --rm --gpus all --network host --ipc host \
+    -e NVIDIA_DRIVER_CAPABILITIES=all -e N="$N" -e STAGES="$STAGES" -e OUT=outputs/real2sim -e HANGAR=/data/hangar \
+    -v "$PWD":/workspace/humanoid-sim -v "$HOME/humanoid-urdf":/workspace/humanoid-sim/third_party/humanoid-urdf:ro \
+    -v "$HOME/outputs":/workspace/humanoid-sim/outputs -v /data/hangar:/data/hangar:ro \
+    -v "$HOME/cache/kit":/opt/isaaclab-venv/lib/python3.12/site-packages/isaacsim/kit/cache -v "$HOME/cache/warp":/cache/warp \
+    -v "$HOME/cache/nvidia":/root/.cache/nvidia -v "$HOME/cache/nv":/root/.nv -v "$HOME/cache/hsim":/root/.cache/humanoid-sim \
+    -v /dev/shm:/dev/shm -w /workspace/humanoid-sim humanoid-sim:kit bash real2sim/sim/run_station.sh
+  rc=$?
+  sudo chown -R "$(id -u):$(id -g)" "$HOME/outputs"  # the container writes as root; post.sh runs as the user
+  OUT="$HOME/outputs/real2sim" bash real2sim/sky/post.sh || rc=1
+  if [ "$rc" != 0 ] && [ "${HOLD_ON_FAIL_S:-0}" -gt 0 ]; then
+    echo "failed; holding the node ${HOLD_ON_FAIL_S} s for a fixed job (sky exec it, then cancel this one)"
+    sleep "$HOLD_ON_FAIL_S"
+  fi
+  exit $rc
