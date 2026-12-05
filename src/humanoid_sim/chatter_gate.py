@@ -158,20 +158,35 @@ def _col(d, prefix: str, n: int) -> np.ndarray:
     return np.stack([d[f"{prefix}{k}"] for k in range(n)], 1)
 
 
-def score_csv(csv: Path, deploy: dict, log: str, window_s: tuple[float, float]) -> dict:
+def _term_ends(observation: dict) -> dict[str, tuple[int, float]]:
+    """Each observation term's end column and scale: term-major, each term's ``historyLength`` frames contiguous with the
+    newest last, as Controls' ObservationBuilder lays them out."""
+    frames, end, out = int(observation["historyLength"]), 0, {}
+    for term in observation["terms"]:
+        end += int(term["size"]) * frames
+        out[term["name"]] = (end, float(term["scale"]))
+    return out
+
+
+def score_csv(csv: Path, manifest: dict, log: str, window_s: tuple[float, float]) -> dict:
     """:func:`score_run` of a Controls MuJoCo runner run: its ``--log-policy`` CSV (columns ``t``, ``obs<k>``, ``act<k>``,
-    ``qdes<k>``), the bundle's deploy.yaml as a dict and the runner's log text (its ``base pos (end)`` line)."""
-    names = deploy["joint_names"]
+    ``qdes<k>``), the bundle's ``IsaacPolicy`` manifest (``policy.yaml``) as a dict and the runner's log text (its
+    ``base pos (end)`` line)."""
+    spec = manifest["spec"]
+    names = [j["name"] for j in spec["joints"]]
+    ends = _term_ends(spec["observation"])
     d = np.genfromtxt(csv, delimiter=",", names=True)
-    obs = _col(d, "obs", int(deploy["obs_total_dim"]))
+    obs = _col(d, "obs", max(end for end, _ in ends.values()))
     act = _col(d, "act", len(names))
-    layout = {x["name"]: x for x in deploy["obs_layout"]}
-    end = layout["projected_gravity"]["end"]
+    end = ends["projected_gravity"][0]
     g = obs[:, end - 3:end]  # the newest frame of the IMU body's gravity: native base, +x forward, +y left
-    gyro_layout = layout.get("base_ang_vel")
-    gyro = (obs[:, gyro_layout["end"] - 3:gyro_layout["end"]] / float(gyro_layout.get("scale", 1.0))
-            if gyro_layout else np.zeros_like(g))
-    raw = np.array(deploy["default_angles"]) + float(deploy["action_scale"]) * act
+    if "base_ang_vel" in ends:
+        end, scale = ends["base_ang_vel"]
+        gyro = obs[:, end - 3:end] / scale
+    else:
+        gyro = np.zeros_like(g)
+    default = np.array([j["defaultPositionRadians"] for j in spec["joints"]])
+    raw = default + float(spec["action"]["scaleRadians"]) * act
     found = re.search(r"base pos \(end\) = x([-+0-9.]+) y\(fwd\)([-+0-9.]+) z([-+0-9.]+)", log)
     base_end = [float(found.group(i)) for i in (1, 2, 3)] if found else None
     return score_run(np.atleast_1d(d["t"]), _col(d, "qdes", len(names)), raw, g, gyro, names, window_s,

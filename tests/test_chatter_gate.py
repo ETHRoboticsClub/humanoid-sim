@@ -16,10 +16,14 @@ from humanoid_sim import chatter_gate as cg
 
 NAMES = ["torso_lateral_bending", "hip_flexion_l", "hip_flexion_r", "knee_flexion_l", "ankle_dorsiflexion_l",
          "ankle_inversion_l", "ankle_dorsiflexion_r", "ankle_inversion_r", "shoulder_flexion_l"]
-DEPLOY = {"joint_names": NAMES, "obs_total_dim": 6, "default_angles": [0.0, 0.1, -0.1, -0.28, 0.17, 0.0, 0.17, 0.0, -0.02],
-          "action_scale": 0.25,
-          "obs_layout": [{"name": "base_ang_vel", "start": 0, "end": 3, "scale": 0.2},
-                         {"name": "projected_gravity", "start": 3, "end": 6, "scale": 1.0}]}
+DEFAULTS = [0.0, 0.1, -0.1, -0.28, 0.17, 0.0, 0.17, 0.0, -0.02]
+SCALE = 0.25
+# the parts of a bundle's IsaacPolicy manifest (policy.yaml) the scoring reads
+MANIFEST = {"apiVersion": "policy.ethrobotics.ch/v1", "kind": "IsaacPolicy", "metadata": {"name": "test"},
+            "spec": {"action": {"scaleRadians": SCALE},
+                     "joints": [{"name": n, "defaultPositionRadians": v} for n, v in zip(NAMES, DEFAULTS, strict=True)],
+                     "observation": {"historyLength": 1, "terms": [{"name": "base_ang_vel", "size": 3, "scale": 0.2},
+                                                                   {"name": "projected_gravity", "size": 3, "scale": 1.0}]}}}
 
 def make(path, hf_amp, lf_amp, seed=3, seconds=30.0, dt=0.02, clip_ankle=False):
     rng = np.random.default_rng(seed)
@@ -28,7 +32,7 @@ def make(path, hf_amp, lf_amp, seed=3, seconds=30.0, dt=0.02, clip_ankle=False):
     act = 0.004 * rng.standard_normal((len(t), n))
     act += hf_amp * np.sin(2 * np.pi * 4.3 * t[:, None] + np.arange(n))
     act += lf_amp * np.sin(2 * np.pi * 1.4 * t[:, None] + np.arange(n))
-    raw = np.array(DEPLOY["default_angles"]) + DEPLOY["action_scale"] * act
+    raw = np.array(DEFAULTS) + SCALE * act
     qdes = raw.copy()
     if clip_ankle:
         qdes[:, 4] = np.clip(qdes[:, 4], 0.165, 0.175)
@@ -85,7 +89,7 @@ def csvs(tmp_path_factory):
 
 @pytest.mark.parametrize("name", CASES)
 def test_score_csv_matches_the_pinned_controls_gate_numbers(csvs, name):
-    s = cg.score_csv(csvs[name], DEPLOY, LOG, WINDOW)
+    s = cg.score_csv(csvs[name], MANIFEST, LOG, WINDOW)
     for key, want in PINNED[name].items():
         if isinstance(want, bool):
             assert s[key] is want, key
@@ -102,10 +106,10 @@ def test_equals_learning_score(csvs, name):
     sys.path.insert(0, src)
     try:
         theirs = importlib.import_module("humanoid_learning.eval.sim_gate").score_run
-        want = theirs(csvs[name], DEPLOY, LOG, WINDOW)
+        want = theirs(csvs[name], MANIFEST, LOG, WINDOW)
     finally:
         sys.path.remove(src)
-    got = cg.score_csv(csvs[name], DEPLOY, LOG, WINDOW)
+    got = cg.score_csv(csvs[name], MANIFEST, LOG, WINDOW)
     for key, value in want.items():
         if isinstance(value, dict):
             assert got[key] == value, key
@@ -124,8 +128,8 @@ def test_the_stand_cases_separate():
 
 
 def test_low_frequency_measures_see_a_limit_cycle_the_chatter_measure_does_not(csvs):
-    quiet = cg.score_csv(csvs["quiet"], DEPLOY, LOG, WINDOW)
-    cycle = cg.score_csv(csvs["limit_cycle"], DEPLOY, LOG, WINDOW)
+    quiet = cg.score_csv(csvs["quiet"], MANIFEST, LOG, WINDOW)
+    cycle = cg.score_csv(csvs["limit_cycle"], MANIFEST, LOG, WINDOW)
     assert cycle["chatter_pass"] and quiet["chatter_pass"]
     assert cycle["pitch_dominant_hz"] == pytest.approx(1.4, abs=0.05)
     assert cycle["pitch_sway_deg"] > 5 * quiet["pitch_sway_deg"]
@@ -138,32 +142,32 @@ def test_low_frequency_measures_see_a_limit_cycle_the_chatter_measure_does_not(c
 
 def test_score_run_takes_arrays_like_the_csv(csvs):
     d = np.genfromtxt(csvs["chatter"], delimiter=",", names=True)
-    n = len(DEPLOY["joint_names"])
+    n = len(NAMES)
     qdes = np.stack([d[f"qdes{k}"] for k in range(n)], 1)
     act = np.stack([d[f"act{k}"] for k in range(n)], 1)
-    raw = np.array(DEPLOY["default_angles"]) + DEPLOY["action_scale"] * act
+    raw = np.array(DEFAULTS) + SCALE * act
     g = np.stack([d[f"obs{k}"] for k in (3, 4, 5)], 1)
     gyro = np.stack([d[f"obs{k}"] for k in (0, 1, 2)], 1) / 0.2
-    s = cg.score_run(d["t"], qdes, raw, g, gyro, DEPLOY["joint_names"], WINDOW, base_end_xyz=[0.1, 0.2, 0.85])
-    want = cg.score_csv(csvs["chatter"], DEPLOY, LOG, WINDOW)
+    s = cg.score_run(d["t"], qdes, raw, g, gyro, NAMES, WINDOW, base_end_xyz=[0.1, 0.2, 0.85])
+    want = cg.score_csv(csvs["chatter"], MANIFEST, LOG, WINDOW)
     assert s == want
 
 
 def test_a_fall_is_a_tilt_over_45_degrees_a_low_base_or_the_runs_own_flag(csvs):
     d = np.genfromtxt(csvs["quiet"], delimiter=",", names=True)
-    n = len(DEPLOY["joint_names"])
+    n = len(NAMES)
     qdes = np.stack([d[f"qdes{k}"] for k in range(n)], 1)
     g = np.stack([d[f"obs{k}"] for k in (3, 4, 5)], 1)
     gyro = np.zeros_like(g)
-    args = (d["t"], qdes, qdes, g, gyro, DEPLOY["joint_names"], WINDOW)
+    args = (d["t"], qdes, qdes, g, gyro, NAMES, WINDOW)
     assert not cg.score_run(*args, base_end_xyz=[0, 0, 0.85])["fell"]
     assert cg.score_run(*args, base_end_xyz=[0, 0, 0.5])["fell"]
     assert cg.score_run(*args, fell_flag=True)["fell"]
     tipped = g.copy()
     tipped[500] = [0.8, 0.0, -0.6]
-    assert cg.score_run(d["t"], qdes, qdes, tipped, gyro, DEPLOY["joint_names"], WINDOW)["fell"]
+    assert cg.score_run(d["t"], qdes, qdes, tipped, gyro, NAMES, WINDOW)["fell"]
     with pytest.raises(ValueError):
-        cg.score_run(d["t"], qdes, qdes, g, gyro, DEPLOY["joint_names"], (100.0, 200.0))
+        cg.score_run(d["t"], qdes, qdes, g, gyro, NAMES, (100.0, 200.0))
 
 
 def _runs(stand_ok=True, walk_fell=False, missing=None):
