@@ -6,7 +6,7 @@ From gsplat's result folder (simple_trainer.py --result-dir) and the scene it tr
   frames) and its training stats (stats/train_stepN_rank0.json: peak allocated GPU memory, time, Gaussians);
 * the PSNR of each held-out frame, from the real | render pairs gsplat saved (renders/val_stepN_IIII.png, 8-bit, so
   within a few hundredths of a dB of gsplat's float mean);
-* the best, median and worst held-out pair, labelled (heldout_{best,median,worst}.png), the three stacked
+* the best, median and worst held-out pair, labeled (heldout_{best,median,worst}.png), the three stacked
   (heldout_montage.png), and every pair in frame order (heldout.mp4);
 * from the exported PLY (ply/point_cloud_N.ply, a standard 3DGS PLY): the Gaussians' count, how far the opaque ones
   (opacity > 0.5) lie from the nearest LiDAR point of the scene's points3D, and the floor height the splat has near
@@ -48,7 +48,7 @@ def read_points_bin(path: Path) -> np.ndarray:
 
 
 def read_images_bin(path: Path) -> dict[str, np.ndarray]:
-    """Image name -> camera centre in the world."""
+    """Image name -> camera center in the world."""
     out = {}
     with open(path, "rb") as f:
         (n,) = struct.unpack("<Q", f.read(8))
@@ -81,7 +81,7 @@ def read_ply(path: Path) -> dict[str, np.ndarray]:
     return {name: data[:, i] for i, name in enumerate(names)}
 
 
-def labelled(img: Image.Image, text: str, band: int = 44) -> Image.Image:
+def labeled(img: Image.Image, text: str, band: int = 44) -> Image.Image:
     out = Image.new("RGB", (img.width, img.height + band), "black")
     out.paste(img, (0, band))
     try:
@@ -122,8 +122,8 @@ def main() -> int:
         raise SystemExit(f"no held-out stats in {stats}")
     step = max(val)
 
-    centres = read_images_bin(args.scene / "sparse" / "0" / "images.bin")
-    names = sorted(centres)
+    centers = read_images_bin(args.scene / "sparse" / "0" / "images.bin")
+    names = sorted(centers)
     held = names[:: args.test_every]
     pairs = sorted((args.result_dir / "renders").glob(f"val_step{step - 1}_*.png"))
     if len(pairs) != len(held):
@@ -143,7 +143,7 @@ def main() -> int:
     shown = []
     for tag in ("best", "median", "worst"):
         k = picks[tag]
-        img = labelled(Image.open(pairs[k]).convert("RGB"), f"held-out {held[k]} ({tag}), step {step}: "
+        img = labeled(Image.open(pairs[k]).convert("RGB"), f"held-out {held[k]} ({tag}), step {step}: "
                        f"real (left) | splat (right), PSNR {psnr[k]:.2f} dB")
         img.save(args.out / f"heldout_{tag}.png")
         shown.append(img)
@@ -162,7 +162,7 @@ def main() -> int:
         with imageio.get_writer(args.out / "heldout.mp4", fps=3, codec="libx264", quality=8,
                                 pixelformat="yuv420p", macro_block_size=1) as writer:
             for name, p, x in zip(held, pairs, per):
-                im = labelled(Image.open(p).convert("RGB"), f"held-out {name}: real | splat, PSNR {x['psnr']:.2f} dB")
+                im = labeled(Image.open(p).convert("RGB"), f"held-out {name}: real | splat, PSNR {x['psnr']:.2f} dB")
                 im = im.resize((width, 2 * round(im.height * width / im.width / 2)), Image.LANCZOS)
                 writer.append_data(np.asarray(im))
     except Exception as e:  # the video is a convenience; the numbers above are what counts
@@ -181,7 +181,7 @@ def main() -> int:
         tree = cKDTree(lidar)
         d, _ = tree.query(means[opaque], workers=-1)
         spacing = tree.query(lidar[::50], k=2, workers=-1)[0][:, 1]
-        cams = cKDTree(np.array([centres[n] for n in names])[:, :2])
+        cams = cKDTree(np.array([centers[n] for n in names])[:, :2])
         near_g = np.isfinite(cams.query(means[:, :2], distance_upper_bound=args.near_walk_m)[0])
         near_l = np.isfinite(cams.query(lidar[:, :2], distance_upper_bound=args.near_walk_m)[0])
         summary["ply"] = {

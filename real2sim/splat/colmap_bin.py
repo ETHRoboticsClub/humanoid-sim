@@ -230,12 +230,12 @@ def main() -> int:
     if args.max_points is not None:
         points = points[: args.max_points]
     R = euler_xyz(args.camera_rotation_deg)
-    turned, centres = [], []
+    turned, centers = [], []
     for image_id, q, t, cam_id, name in images:
         R_cw = quat_to_matrix(q)
-        centres.append(-R_cw.T @ t)
+        centers.append(-R_cw.T @ t)
         if np.any(np.asarray(args.camera_rotation_deg) != 0):
-            # T_world_camera' = T_world_camera @ [R 0; 0 1]: the centre stays, the camera turns about its own axes.
+            # T_world_camera' = T_world_camera @ [R 0; 0 1]: the center stays, the camera turns about its own axes.
             R_cw, t = R.T @ R_cw, R.T @ t
             q = matrix_to_quat(R_cw)
         turned.append((image_id, q, t, cam_id, name))
@@ -273,10 +273,10 @@ def main() -> int:
         report["held_out_matches_frames_json"] = True
     if seen:
         report["depth_points_per_image_min_p50_max"] = [int(min(seen)), int(np.median(seen)), int(max(seen))]
-    c = np.array(centres)
+    c = np.array(centers)
     report["scene_scale_m"] = float(np.linalg.norm(c - c.mean(axis=0), axis=1).max())  # gsplat's, before its x1.1
-    report["camera_centres_min_m"] = c.min(axis=0).round(3).tolist()
-    report["camera_centres_max_m"] = c.max(axis=0).round(3).tolist()
+    report["camera_centers_min_m"] = c.min(axis=0).round(3).tolist()
+    report["camera_centers_max_m"] = c.max(axis=0).round(3).tolist()
     print(json.dumps(report, indent=1))
     return 0
 

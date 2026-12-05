@@ -25,7 +25,7 @@ depth=()
 python3 real2sim/splat/colmap_bin.py "$DATA" "$OUT/scene" --camera-rotation-deg $ROT "${init[@]}" | tee "$OUT/scene.json"
 
 # Upstream defaults (3DGS densification, SH degree 3, LPIPS on AlexNet) but: full resolution (1280 x 720), no world
-# normalisation (the PLY stays in the LiDAR map's frame, metres, floor at z = 0), the poses not optimised (pose_opt is
+# normalization (the PLY stays in the LiDAR map's frame, metres, floor at z = 0), the poses not optimized (pose_opt is
 # off by default), every 8th image held out as ingest.py marks it, no viewer (it would keep the job running).
 cd /opt/gsplat/examples
 # shellcheck disable=SC2086
