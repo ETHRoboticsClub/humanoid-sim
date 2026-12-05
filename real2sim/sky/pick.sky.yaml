@@ -67,6 +67,7 @@ run: |
     -v "$HOME/cache/nvidia":/root/.cache/nvidia -v "$HOME/cache/nv":/root/.nv -v "$HOME/cache/hsim":/root/.cache/humanoid-sim \
     -v /dev/shm:/dev/shm -w /workspace/humanoid-sim humanoid-sim:kit bash real2sim/sim/run_station.sh
   rc=$?
+  sudo chown -R "$(id -u):$(id -g)" "$HOME/outputs"  # the container writes as root; post.sh runs as the user
   OUT="$HOME/outputs/real2sim" bash real2sim/sky/post.sh || rc=1
   if [ "$rc" != 0 ] && [ "${HOLD_ON_FAIL_S:-0}" -gt 0 ]; then
     echo "failed; holding the node ${HOLD_ON_FAIL_S} s for a fixed job (sky exec it, then cancel this one)"

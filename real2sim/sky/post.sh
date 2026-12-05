@@ -9,11 +9,11 @@ AWS=${AWS:-$HOME/awsv/bin/aws}
 R="$OUT/picks/render"
 FPS=$(python3 -c "import json; print(json.load(open('$R/result.json'))['render']['fps'])" 2>/dev/null || echo 15)
 if [ -d "$R/frames" ]; then
-  mkdir -p "$OUT/videos"
+  mkdir -p "$OUT/videos" || exit 1
   for s in "$R"/frames/*/; do
     name=$(basename "$s")
     ffmpeg -y -loglevel error -framerate "$FPS" -i "$s/%05d.jpg" -c:v libx264 -pix_fmt yuv420p -crf 23 \
-      -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" "$OUT/videos/pick_$name.mp4"
+      -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" "$OUT/videos/pick_$name.mp4" || exit 1
   done
   # Side by side: the front observer and the head D435, both 540 px high.
   if [ -f "$OUT/videos/pick_observer_front.mp4" ] && [ -f "$OUT/videos/pick_sim-d435_rgb.mp4" ]; then
