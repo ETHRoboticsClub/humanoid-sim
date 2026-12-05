@@ -90,8 +90,8 @@ training in that. One run of the recommended recipe takes about 45 minutes of no
   per image that pass an occlusion test) removes those: +6 dB over the same start without it, no flat frames left
   (worst held-out frame 15.0 dB; 5.0 and 7.4 without the depth loss).
 - The -2.65 deg camera rotation that check_alignment.py found is better on held-out frames in both pairs tried (+0.5
-  and +0.6 dB, and better SSIM and LPIPS). Here colmap_bin.py --camera-rotation-deg applies it; ingest.py's camera
-  mount should take it.
+  and +0.6 dB, and better SSIM and LPIPS). Here colmap_bin.py --camera-rotation-deg applies it to an ingested dataset;
+  ingest.py --camera-rotation-deg puts it into the camera mount at ingest (use one, not both).
 - The 300 k points that ingest.py writes for COLMAP are the most often hit voxels: on a walk, half of them are floor
   near the path and none is above 2.7 m. For a splat, start from the thinned whole map instead (with the depth loss).
 - Still wrong: people who walk through the hangar (in the frames, not in the static map), glass (the LiDAR sees
@@ -101,8 +101,8 @@ training in that. One run of the recommended recipe takes about 45 minutes of no
 ## For the color capture
 
 - Run ingest.py and check_alignment.py --search on the new bag first, and train with the refined mount
-  (`CAMERA_ROTATION_DEG`, or put it into ingest.py's camera mount and the time offset into
-  `--camera-time-offset-s`).
+  (ingest.py `--camera-rotation-deg` and `--camera-time-offset-s`, or `CAMERA_ROTATION_DEG` on a
+  dataset ingested without them).
 - Train with the recommended run above; nothing in the code assumes gray images (RGB goes through as is).
 - Capture for it: walk slowly, circle the table and the object, look around rather than only ahead, keep people out,
   and fix the camera's exposure if the driver allows it. More images per second than 3 (ingest.py `--image-hz`) on a

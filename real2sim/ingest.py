@@ -1,7 +1,8 @@
 """Real2Sim step 1: a G1 recording and its GLIM trajectory, as one dataset in metres in one frame.
 
 The camera and the MID-360 are both on the G1's torso, so every camera pose is GLIM's LiDAR pose at the image's stamp
-times one fixed transform (the recording's /tf_static); the waist chain is not needed. Every LiDAR point is placed by
+times one fixed transform (the recording's /tf_static, optionally turned by --camera-rotation-deg and shifted in time
+by --camera-time-offset-s, as check_alignment.py --search measures them); the waist chain is not needed. Every LiDAR point is placed by
 the trajectory at its own time within the sweep (deskewed). The world is GLIM's odom frame, turned and shifted so that
 the floor, fitted to the accumulated map, is z = 0.
 
@@ -375,6 +376,9 @@ def main() -> int:
                          "(GLIM's odom.csv is always the IMU; bag:TOPIC takes the messages' child frame)")
     ap.add_argument("--image-hz", type=float, default=3.0, help="frames kept per second (the sharpest in each slot)")
     ap.add_argument("--camera-time-offset-s", type=float, default=0.0, help="added to every image stamp")
+    ap.add_argument("--camera-rotation-deg", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("R", "P", "Y"),
+                    help="turn the camera's mount about its own axes, as check_alignment.py --search reports it "
+                         "(rotation_rpy_deg)")
     ap.add_argument("--min-range", type=float, default=0.8)
     ap.add_argument("--max-range", type=float, default=25.0)
     ap.add_argument("--body-radius", type=float, default=0.45,
@@ -417,6 +421,13 @@ def main() -> int:
         tf = TfTree(static, {e: s for e, s in dynamic.items() if e not in static})
         T_lidar_imu = chain(static, LIDAR_FRAME, IMU_FRAME)
         T_lidar_cam = chain(static, LIDAR_FRAME, CAMERA_FRAME)
+        if any(args.camera_rotation_deg):
+            from scipy.spatial.transform import Rotation
+
+            # check_alignment.py's rotation_rpy_deg: the camera turned about its own axes (extrinsic x, y, z)
+            turn = np.eye(4)
+            turn[:3, :3] = Rotation.from_euler("xyz", args.camera_rotation_deg, degrees=True).as_matrix()
+            T_lidar_cam = T_lidar_cam @ turn
         if from_bag:
             if not odom:
                 raise SystemExit(f"{args.trajectory}: no messages in the bag")
