@@ -11,7 +11,8 @@ to those returns:
   cylinder  a circle fitted to the returns in x, y (algebraic fit, refined on the inliers), same height
   auto      the cylinder when its radial residual is under --cylinder-tol of its radius, else the box
 
-The LiDAR sees an object from the sides it walked past: a one-sided view makes the fitted footprint too small. The
+--clearance must clear the surface's own noise: a few millimetres on a table seen from close by, several centimetres
+on a floor mapped from two passes that drifted apart. The LiDAR sees an object from the sides it walked past: a one-sided view makes the fitted footprint too small. The
 report gives the directions the returns were seen from (their spread around the object) next to the fit.
 
 Writes DATA/objects/NAME.json (the fit and its checks) and adds the object to DATA/objects/objects.json, a
@@ -20,7 +21,7 @@ DATA/objects/removal.json, the boxes A cuts out of the room's collision (collisi
 (splat-usd --parts with a "drop" part).
 
     uv run --no-project --python 3.12 --with numpy --with scipy --with opencv-python-headless \
-        python real2sim/objects.py DATA can --box CX,CY,CZ,HX,HY,HZ [--shape cylinder] [--mass 0.35]
+        python real2sim/objects.py DATA can --box=CX,CY,CZ,HX,HY,HZ [--shape cylinder] [--mass 0.35]
 """
 
 from __future__ import annotations
@@ -153,7 +154,8 @@ def main() -> int:
     ap.add_argument("data", type=Path)
     ap.add_argument("name")
     ap.add_argument("--box", required=True, metavar="CX,CY,CZ,HX,HY,HZ[,YAW]",
-                    help="a box around the object and a little of the surface under it (world frame, m, rad)")
+                    help="a box around the object and a little of the surface under it (world frame, m, rad); write "
+                         "--box=... when it starts with a minus")
     ap.add_argument("--shape", choices=("auto", "box", "cylinder"), default="auto")
     ap.add_argument("--clearance", type=float, default=0.01, help="returns this far above the surface are object (m)")
     ap.add_argument("--cylinder-tol", type=float, default=0.15)
