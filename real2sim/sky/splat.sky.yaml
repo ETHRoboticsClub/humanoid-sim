@@ -31,6 +31,7 @@ envs:
   EVAL_STEPS: ""
   CAMERA_ROTATION_DEG: "0 0 0"
   INIT_PLY: ""  # /data/z18/map_10cm.ply starts from the whole-room LiDAR map instead of ingest.py's points3D
+  DEPTH_LOSS: "0"  # 1: the LiDAR supervises the rendered depth (train.sh)
   RUN_ID: ""
   COMMIT: ""  # this repository's commit, recorded in node.json: --env COMMIT=$(git rev-parse --short HEAD)
   HOLD_S: "0"
