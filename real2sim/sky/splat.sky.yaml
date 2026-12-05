@@ -22,12 +22,15 @@ file_mounts:
   /data/z18/images: ~/Documents/ETHRC/results/real2sim/z18/images
   /data/z18/colmap: ~/Documents/ETHRC/results/real2sim/z18/colmap
   /data/z18/frames.json: ~/Documents/ETHRC/results/real2sim/z18/frames.json
+  # the whole-room start: python3 real2sim/splat/thin_map.py DATA/lidar/map.ply THIS --voxel-m 0.1 (16 MB)
+  /data/z18/map_10cm.ply: ~/Documents/ETHRC/results/real2sim-splat/map_10cm.ply
 
 envs:
   NAME: test-3k
   STEPS: "3000"
   EVAL_STEPS: ""
   CAMERA_ROTATION_DEG: "0 0 0"
+  INIT_PLY: ""  # /data/z18/map_10cm.ply starts from the whole-room LiDAR map instead of ingest.py's points3D
   RUN_ID: ""
   COMMIT: ""  # this repository's commit, recorded in node.json: --env COMMIT=$(git rev-parse --short HEAD)
   HOLD_S: "0"

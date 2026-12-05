@@ -11,7 +11,10 @@ applies its rotation (T_world_camera @ R, R from extrinsic x-y-z angles), to tra
 When DATA/frames.json is there, the held-out split is checked against gsplat's: gsplat sorts the images by name and
 holds out every --test-every-th (index % N == 0); ingest.py marks every 8th frame "test".
 
-    python3 real2sim/splat/colmap_bin.py DATA SCENE [--camera-rotation-deg -2.65 0 0] [--max-points N]
+--points-ply starts the splat from other points than the text model's, such as thin_map.py's whole-room copy of the
+LiDAR map (the text model holds the most often hit voxels, mostly floor).
+
+    python3 real2sim/splat/colmap_bin.py DATA SCENE [--camera-rotation-deg -2.65 0 0] [--points-ply MAP.ply]
 """
 
 from __future__ import annotations
@@ -109,6 +112,27 @@ def read_points(path: Path) -> np.ndarray:
     return pts
 
 
+def read_points_ply(path: Path) -> np.ndarray:
+    """A binary PLY's vertices (x, y, z and, if there, red, green, blue) as points3D records without tracks."""
+    types = {"float": "<f4", "double": "<f8", "uchar": "u1", "uint": "<u4", "int": "<i4", "ushort": "<u2"}
+    with open(path, "rb") as f:
+        header = b""
+        while not header.endswith(b"end_header\n"):
+            header += f.readline()
+        lines = header.decode().splitlines()
+        n = int(next(x for x in lines if x.startswith("element vertex")).split()[-1])
+        dtype = np.dtype([(x.split()[2], types[x.split()[1]]) for x in lines if x.startswith("property")])
+        v = np.frombuffer(f.read(dtype.itemsize * n), dtype=dtype, count=n)
+    pts = np.zeros(n, dtype=POINT)
+    pts["id"] = np.arange(1, n + 1)
+    pts["xyz"] = np.stack([v["x"], v["y"], v["z"]], axis=1)
+    if "red" in dtype.names:
+        pts["rgb"] = np.stack([v["red"], v["green"], v["blue"]], axis=1)
+    else:
+        pts["rgb"] = 128
+    return pts
+
+
 def write_binary(out: Path, cams, images, points: np.ndarray) -> None:
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "cameras.bin", "wb") as f:
@@ -135,12 +159,14 @@ def main() -> int:
                     help="turn every camera about its own axes (check_alignment.py's rotation_rpy_deg)")
     ap.add_argument("--max-points", type=int, default=None, help="keep the first N points (ingest.py writes the "
                     "most often hit voxels first)")
+    ap.add_argument("--points-ply", type=Path, default=None, help="take the initial points from this binary PLY "
+                    "(x, y, z, red, green, blue; thin_map.py's) instead of the text model's points3D")
     ap.add_argument("--test-every", type=int, default=8)
     args = ap.parse_args()
 
     src = args.data / "colmap" / "sparse" / "0"
-    cams, images, points = read_cameras(src / "cameras.txt"), read_images(src / "images.txt"), read_points(
-        src / "points3D.txt")
+    cams, images = read_cameras(src / "cameras.txt"), read_images(src / "images.txt")
+    points = read_points(src / "points3D.txt") if args.points_ply is None else read_points_ply(args.points_ply)
     if args.max_points is not None:
         points = points[: args.max_points]
     R = euler_xyz(args.camera_rotation_deg)
@@ -161,7 +187,8 @@ def main() -> int:
 
     names = sorted(name for *_, name in images)
     held_out = [n for i, n in enumerate(names) if i % args.test_every == 0]
-    report = {"images": len(images), "points": len(points), "held_out": len(held_out),
+    report = {"images": len(images), "points": len(points),
+              "points_from": str(args.points_ply or src / "points3D.txt"), "held_out": len(held_out),
               "camera_rotation_deg": list(args.camera_rotation_deg)}
     frames_json = args.data / "frames.json"
     if frames_json.exists():

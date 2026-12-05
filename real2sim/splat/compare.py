@@ -90,12 +90,14 @@ def labelled(img: Image.Image, text: str, band: int = 44) -> Image.Image:
     return out
 
 
-def floor_mode(z: np.ndarray, lo: float = -0.5, hi: float = 0.5, bin_m: float = 0.01) -> float | None:
+def floor_band(z: np.ndarray, lo: float = -0.3, hi: float = 0.3) -> dict | None:
+    """Percentiles of the heights within 30 cm of z = 0 (the LiDAR map's floor is itself some 30 cm thick: the floor
+    fit's residuals, drift and the 3 cm grid)."""
     z = z[(z > lo) & (z < hi)]
     if len(z) == 0:
         return None
-    hist, edges = np.histogram(z, bins=np.arange(lo, hi + bin_m / 2, bin_m))
-    return float(edges[np.argmax(hist)] + bin_m / 2)
+    p10, p50, p90 = np.percentile(z, [10, 50, 90])
+    return {"count": int(len(z)), "p10": round(float(p10), 3), "p50": round(float(p50), 3), "p90": round(float(p90), 3)}
 
 
 def main() -> int:
@@ -189,8 +191,8 @@ def main() -> int:
                                   "within_0.05": float(np.mean(d < 0.05)), "within_0.10": float(np.mean(d < 0.10)),
                                   "within_0.25": float(np.mean(d < 0.25))},
             "lidar_point_spacing_m_p50": float(np.median(spacing)),
-            "floor_z_m_near_walk": {"splat_opaque": floor_mode(means[opaque & near_g, 2]),
-                                    "lidar": floor_mode(lidar[near_l, 2])},
+            "floor_z_m_near_walk": {"splat_opaque": floor_band(means[opaque & near_g, 2]),
+                                    "lidar": floor_band(lidar[near_l, 2])},
             "bounds_opaque_p1_p99_m": [np.percentile(means[opaque], 1, axis=0).round(2).tolist(),
                                        np.percentile(means[opaque], 99, axis=0).round(2).tolist()],
         }
