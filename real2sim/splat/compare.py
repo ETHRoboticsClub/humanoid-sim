@@ -36,13 +36,15 @@ def step_of(path: Path) -> int:
 
 
 def read_points_bin(path: Path) -> np.ndarray:
-    """points3D.bin as colmap_bin.py writes it (no tracks)."""
-    with open(path, "rb") as f:
-        (n,) = struct.unpack("<Q", f.read(8))
-        pts = np.frombuffer(f.read(), dtype=POINT, count=n)
-    if np.any(pts["track"]):
-        raise ValueError(f"{path}: points with tracks")
-    return pts["xyz"].astype(np.float64)
+    """The positions in a COLMAP points3D.bin (with or without tracks)."""
+    data = path.read_bytes()
+    (n,) = struct.unpack_from("<Q", data, 0)
+    xyz, offset = np.empty((n, 3)), 8
+    for i in range(n):
+        xyz[i] = struct.unpack_from("<3d", data, offset + 8)
+        (track,) = struct.unpack_from("<Q", data, offset + 43)
+        offset += POINT.itemsize + 8 * track
+    return xyz
 
 
 def read_images_bin(path: Path) -> dict[str, np.ndarray]:
