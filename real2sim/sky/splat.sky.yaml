@@ -1,0 +1,53 @@
+# Real2Sim A3: a Gaussian splat of the G1's 11-18 hangar walk with the GLIM poses held fixed, in metres, scored on
+# the held-out frames and written as USD (real2sim/splat/README.md). The data is ingest.py's output on this Mac: the
+# images and the COLMAP text model only (about 105 MB; not lidar/). The trainer is gsplat 1.5.3 in the image
+# real2sim/splat/Dockerfile builds; real2sim/splat/node.sh runs the job. From the repository root:
+#   sky launch -y -d -c r2s-splat -i 10 --down --env NAME=test-3k --env STEPS=3000 --env HOLD_S=1200 \
+#     --env COMMIT=$(git rev-parse --short HEAD) real2sim/sky/splat.sky.yaml
+#   sky exec r2s-splat -d --gpus L4:1 --env NAME=nominal-30k --env STEPS=30000 --env EVAL_STEPS="7000 30000" \
+#     --env COMMIT=$(git rev-parse --short HEAD) real2sim/sky/splat.sky.yaml
+# (then sky cancel the held job). Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-splat/<UTC date>/<NAME>/;
+# the job's log ends with presigned links. L4 (24 GB) is enough; the L40S is twice the price for about twice the speed.
+name: real2sim-splat
+workdir: .
+
+resources:
+  infra: aws
+  accelerators: {L4:1, L40S:1}
+  cpus: 4+
+  memory: 16+
+  disk_size: 100
+
+file_mounts:
+  /data/z18/images: ~/Documents/ETHRC/results/real2sim/z18/images
+  /data/z18/colmap: ~/Documents/ETHRC/results/real2sim/z18/colmap
+  /data/z18/frames.json: ~/Documents/ETHRC/results/real2sim/z18/frames.json
+
+envs:
+  NAME: test-3k
+  STEPS: "3000"
+  EVAL_STEPS: ""
+  CAMERA_ROTATION_DEG: "0 0 0"
+  RUN_ID: ""
+  COMMIT: ""  # this repository's commit, recorded in node.json: --env COMMIT=$(git rev-parse --short HEAD)
+  HOLD_S: "0"
+  HOLD_ON_FAIL_S: "1200"
+  ARTIFACTS: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-splat
+
+setup: |
+  set -euo pipefail
+  nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+  for i in 1 2 3 4 5; do  # a fresh node's unattended upgrades can hold the apt lock for a while
+    sudo apt-get update -q > /dev/null && sudo apt-get install -yq --no-install-recommends python3-venv > /dev/null \
+      && break
+    sleep 30
+  done
+  [ -x "$HOME/awsv/bin/aws" ] || { python3 -m venv "$HOME/awsv" && "$HOME/awsv/bin/pip" install -q awscli; }
+  cd "$HOME/sky_workdir"
+  sudo docker build -q -t r2s-splat -f real2sim/splat/Dockerfile real2sim/splat | tail -1
+  sudo docker pull -q python:3.12-slim
+  ls /data/z18/images | wc -l
+
+run: |
+  cd "$HOME/sky_workdir"
+  bash real2sim/splat/node.sh
