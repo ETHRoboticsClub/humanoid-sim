@@ -2,6 +2,9 @@
 the runs (each run loads the saved scene anew, so the spread is the reopen test's).
 
     python real2sim/sim/summarize.py outputs/real2sim/picks > outputs/real2sim/summary.json
+
+The runs are the ``run_*`` folders (kitless); the rendered run (``render``, with Kit and the cameras) is reported
+beside them, with its final pose's distance from theirs.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ def yaw_deg(q) -> float:
 
 def main() -> None:
     root = Path(sys.argv[1])
-    runs = {p.parent.name: json.loads(p.read_text()) for p in sorted(root.glob("*/result.json"))}
+    runs = {p.parent.name: json.loads(p.read_text()) for p in sorted(root.glob("run_*/result.json"))}
     if not runs:
         raise SystemExit(f"no result.json under {root}")
     final = np.array([r["prop_final_w"] for r in runs.values()])
@@ -48,6 +51,14 @@ def main() -> None:
                     for name, r in runs.items()},
         "physics": next(iter(runs.values()))["physics"],
     }
+    render = root / "render" / "result.json"
+    if render.exists():
+        r = json.loads(render.read_text())
+        out["render"] = {k: r[k] for k in ("success", "lift_m", "base_above_table_m", "prop_final_w",
+                                          "prop_final_tilt_deg", "thumb_contact", "finger_contact", "palm_contact",
+                                          "contacts_end_n", "wall_s", "render")}
+        out["render"]["final_from_runs_mean_mm"] = round(
+            float(np.linalg.norm(np.array(r["prop_final_w"]) - centre)) * 1e3, 3)
     print(json.dumps(out, indent=1))
 
 
