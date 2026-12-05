@@ -20,10 +20,14 @@ sudo docker build -q -t r2s-splat -f real2sim/splat/Dockerfile real2sim/splat | 
 nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu --format=csv,noheader,nounits -l 5 > "$OUT/gpu.csv" &
 smi=$!
 t0=$(date +%s)
+# Sky places a local file mount as a link to its own copy, which a container cannot follow: mount each entry of
+# DATA at its own path from where it really is.
+data_mounts=()
+for p in "$DATA"/*; do data_mounts+=(-v "$(readlink -f "$p")":"$p":ro); done
 if [ "$rc" = 0 ]; then
   sudo docker run --rm --gpus all --ipc host -e DATA="$DATA" -e OUT=/out -e STEPS="${STEPS:-30000}" \
     -e EVAL_STEPS="${EVAL_STEPS:-}" -e CAMERA_ROTATION_DEG="${CAMERA_ROTATION_DEG:-0 0 0}" \
-    -v "$PWD":/workspace:ro -v "$DATA":"$DATA":ro -v "$OUT":/out -w /workspace r2s-splat bash real2sim/splat/train.sh \
+    -v "$PWD":/workspace:ro "${data_mounts[@]}" -v "$OUT":/out -w /workspace r2s-splat bash real2sim/splat/train.sh \
     || rc=1
 fi
 t1=$(date +%s)
