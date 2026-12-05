@@ -250,6 +250,14 @@ def build(args, scene: dict):
         session = SensorSession(SessionCfg(robot=ROBOT, sensors=args.rig, room=scene["room"], spawn=scene["spawn"],
                                            objects=scene["objects"], lidar=False, device=args.device,
                                            assets=args.assets, images=None))
+        if session.room is not None and session.room.splat is not None and session.room.boxes is None:
+            # The splat has the floor: hide the flat ground from the cameras, as a session does for a room with boxes.
+            import isaaclab.sim as sim_utils
+
+            from humanoid_sim.sensors import rtx
+            from humanoid_sim.sensors.session import GROUND_PRIM
+
+            rtx.hide_from_cameras(sim_utils.get_current_stage(), GROUND_PRIM)
         return session.sim, session, usd, home, base_z
     import humanoid_sim.sim as sim_module
     from humanoid_sim.devices.demand import DriveDemand
