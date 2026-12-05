@@ -1,5 +1,5 @@
 # A GPU node for the real2sim table station (part C): humanoid-sim's kitless and Kit images (as sky/rtx.sky.yaml),
-# this worktree as workdir, humanoid-urdf cloned at the repo's pin, the hangar's files from the portable sources bucket.
+# the checkout (sky launch from its root) as workdir, humanoid-urdf cloned at the repo's pin, the hangar's files from the portable sources bucket.
 # The job runs real2sim/sim/run_station.sh in the Kit image (the station's saved scene, N picks from it, one rendered
 # pick, the summary), then real2sim/sky/post.sh on the host (videos, and everything to S3).
 #   sky launch -y -d -c r2s-pick -i 10 --down --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
@@ -7,7 +7,7 @@
 # RTX needs RT cores (L4, L40S); Kit wants 32 GB of host memory. Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/
 # real2sim-pick/<RUN_ID>/ (post.sh prints presigned links to the videos and stills).
 name: real2sim-pick
-workdir: /Users/matiaspdl/Documents/ETHRC/humanoid-sim-real2sim-pick
+workdir: .  # run sky launch from the repository's root
 
 resources:
   infra: aws

@@ -9,7 +9,9 @@ Inputs:
   BAG         rosbag2 (sqlite3 or mcap; per-message zstd is fine) with /tf_static, the MID-360 points (fields x, y, z,
               intensity, t: seconds after the header stamp) and the camera's image_raw + camera_info
   TRAJECTORY  GLIM's odom.csv (stamp,x,y,z,qx,qy,qz,qw,...: the MID-360 IMU frame in GLIM's odom frame, one row per
-              sweep), or a TUM file (--trajectory-frame names the frame it tracks: imu or lidar)
+              sweep), a TUM file (--trajectory-frame names the frame it tracks: imu, lidar, or a frame of the
+              recording's /tf such as nav_base), or bag:TOPIC for the robot's own live GLIM odometry recorded in
+              the bag (nav_msgs/Odometry, e.g. bag:/slam/odometry; its child frame is the tracked frame)
 
 Writes OUT/:
   frames.json            the pinhole camera after undistortion and every kept frame: image, stamp, T_world_camera
@@ -20,6 +22,7 @@ Writes OUT/:
   lidar/sweeps.npz       deskewed sweeps in the world frame: points [P, 3] float32, intensity [P] float16,
                          offsets [S + 1], stamp_ns [S], origin [S, 3] (the sensor at mid-sweep)
   lidar/map.ply          every sweep on a 3 cm grid (centroid per voxel, mean intensity as grey, hit count)
+  lidar/trajectory.tum   the LiDAR's poses as used, in the world frame
   meta.json              inputs and their digests, the transforms used, the floor fit, counts
 
     uv run --no-project --python 3.12 --with 'rosbags>=0.11,<0.12' --with numpy --with scipy \
@@ -89,18 +92,73 @@ class Trajectory:
         return out
 
 
-def read_trajectory(path: Path, frame: str, T_lidar_imu: np.ndarray) -> Trajectory:
-    """The LiDAR's poses from GLIM's odom.csv (IMU frame) or a TUM file of the IMU or LiDAR frame."""
-    if path.suffix == ".csv":
+def read_trajectory(path: Path, frame: str, T_lidar_imu: np.ndarray, tf: TfTree | None = None,
+                    rows: np.ndarray | None = None) -> Trajectory:
+    """The LiDAR's poses from GLIM's odom.csv (IMU frame), or from a TUM file (or ``rows``: stamp, x, y, z, qx, qy, qz,
+    qw) of the IMU frame, the LiDAR frame or any frame of the recording's /tf tree (``tf``): a base frame's poses become
+    the LiDAR's through the transforms at each pose's stamp (the G1's waist joints move between them)."""
+    if rows is None and path.suffix == ".csv":
         o = np.genfromtxt(path, delimiter=",", names=True)
         rows = np.stack([o["stamp"], o["x"], o["y"], o["z"], o["qx"], o["qy"], o["qz"], o["qw"]], axis=1)
         frame = "imu"
-    else:
+    elif rows is None:
         rows = np.loadtxt(path, comments="#")[:, :8]
+    t = np.round(rows[:, 0] * 1e9).astype(np.int64)
     T = np.array([matrix(r[1:4], r[4:8]) for r in rows])
     if frame == "imu":
         T = T @ np.linalg.inv(T_lidar_imu)
-    return Trajectory(np.round(rows[:, 0] * 1e9).astype(np.int64), T)
+    elif frame != "lidar":
+        if tf is None:
+            raise SystemExit(f"a trajectory of {frame} needs the recording's /tf")
+        T = T @ tf.at(frame, LIDAR_FRAME, t)
+    return Trajectory(t, T)
+
+
+class TfTree:
+    """/tf_static and /tf of a recording: any frame's transform to another at given times, each moving edge
+    interpolated (slerp, linear) and held at its first or last sample outside its span."""
+
+    def __init__(self, static: dict, dynamic: dict):
+        self.static = static
+        self.dynamic = {}
+        for edge, samples in dynamic.items():
+            samples.sort(key=lambda s: s[0])
+            t = np.array([s[0] for s in samples], dtype=np.int64)
+            keep = np.r_[True, t[1:] != t[:-1]]
+            self.dynamic[edge] = Trajectory(t[keep], np.array([s[1] for s in samples])[keep], max_gap_s=1e9)
+
+    def path(self, parent: str, child: str) -> list[tuple[tuple[str, str], bool]]:
+        """The edges from parent to child, each with whether it is walked backwards."""
+        edges: dict[str, list] = {}
+        for a, b in list(self.static) + list(self.dynamic):
+            edges.setdefault(a, []).append((b, (a, b), False))
+            edges.setdefault(b, []).append((a, (a, b), True))
+        todo, prev = [parent], {parent: None}
+        while todo:
+            frame = todo.pop(0)
+            if frame == child:
+                out = []
+                while prev[frame] is not None:
+                    frame, edge, back = prev[frame]
+                    out.append((edge, back))
+                return out[::-1]
+            for nxt, edge, back in edges.get(frame, []):
+                if nxt not in prev:
+                    prev[nxt] = (frame, edge, back)
+                    todo.append(nxt)
+        raise SystemExit(f"/tf has no path from {parent} to {child}")
+
+    def at(self, parent: str, child: str, t_ns: np.ndarray) -> np.ndarray:
+        t_ns = np.atleast_1d(np.asarray(t_ns, dtype=np.int64))
+        out = np.tile(np.eye(4), (len(t_ns), 1, 1))
+        for edge, back in self.path(parent, child):
+            if edge in self.static:
+                T = np.broadcast_to(self.static[edge], (len(t_ns), 4, 4))
+            else:
+                tr = self.dynamic[edge]
+                T = tr.at(np.clip(t_ns, tr.t[0], tr.t[-1]))
+            out = out @ (np.linalg.inv(T) if back else T)
+        return out
 
 
 def chain(static: dict, parent: str, child: str) -> np.ndarray:
@@ -310,10 +368,11 @@ def write_colmap(path: Path, camera: dict, frames: list[dict], xyz: np.ndarray, 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("bag", type=Path)
-    ap.add_argument("trajectory", type=Path)
+    ap.add_argument("trajectory", help="odom.csv, a TUM file, or bag:TOPIC (nav_msgs/Odometry in the bag)")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--trajectory-frame", choices=("imu", "lidar"), default="imu",
-                    help="for a TUM trajectory: which frame it tracks (GLIM's odom.csv is always the IMU)")
+    ap.add_argument("--trajectory-frame", default="imu",
+                    help="for a TUM trajectory: the frame it tracks, imu, lidar or a /tf frame such as nav_base "
+                         "(GLIM's odom.csv is always the IMU; bag:TOPIC takes the messages' child frame)")
     ap.add_argument("--image-hz", type=float, default=3.0, help="frames kept per second (the sharpest in each slot)")
     ap.add_argument("--camera-time-offset-s", type=float, default=0.0, help="added to every image stamp")
     ap.add_argument("--min-range", type=float, default=0.8)
@@ -335,15 +394,35 @@ def main() -> int:
     out = args.out
     (out / "images").mkdir(parents=True, exist_ok=True)
     (out / "lidar").mkdir(parents=True, exist_ok=True)
+    from_bag = args.trajectory.startswith("bag:")
+    traj_path = None if from_bag else Path(args.trajectory)
     with Reader(args.bag) as reader:
-        static = {}
-        for c, _, raw in reader.messages(connections=[c for c in reader.connections if c.topic == "/tf_static"]):
-            for tr in ts.deserialize_cdr(raw, c.msgtype).transforms:
-                p, q = tr.transform.translation, tr.transform.rotation
-                static[(tr.header.frame_id, tr.child_frame_id)] = matrix([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
+        static, dynamic, odom, odom_frame = {}, {}, [], None
+        topics = ("/tf_static", "/tf") + ((args.trajectory[4:],) if from_bag else ())
+        for c, _, raw in reader.messages(connections=[c for c in reader.connections if c.topic in topics]):
+            msg = ts.deserialize_cdr(raw, c.msgtype)
+            if c.topic in ("/tf_static", "/tf"):
+                for tr in msg.transforms:
+                    p, q = tr.transform.translation, tr.transform.rotation
+                    T = matrix([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
+                    edge = (tr.header.frame_id, tr.child_frame_id)
+                    if c.topic == "/tf_static":
+                        static[edge] = T
+                    else:
+                        dynamic.setdefault(edge, []).append((stamp_ns(tr.header), T))
+            else:
+                p, q = msg.pose.pose.position, msg.pose.pose.orientation
+                odom.append([stamp_ns(msg.header) * 1e-9, p.x, p.y, p.z, q.x, q.y, q.z, q.w])
+                odom_frame = msg.child_frame_id
+        tf = TfTree(static, {e: s for e, s in dynamic.items() if e not in static})
         T_lidar_imu = chain(static, LIDAR_FRAME, IMU_FRAME)
         T_lidar_cam = chain(static, LIDAR_FRAME, CAMERA_FRAME)
-        traj = read_trajectory(args.trajectory, args.trajectory_frame, T_lidar_imu)
+        if from_bag:
+            if not odom:
+                raise SystemExit(f"{args.trajectory}: no messages in the bag")
+            traj = read_trajectory(Path("bag"), odom_frame, T_lidar_imu, tf, rows=np.array(odom))
+        else:
+            traj = read_trajectory(traj_path, args.trajectory_frame, T_lidar_imu, tf)
         t0 = int(traj.t[0] + int(args.start_s * 1e9))
         t1 = int(traj.t[-1] if args.duration_s is None else min(traj.t[-1], t0 + int(args.duration_s * 1e9)))
 
@@ -426,6 +505,14 @@ def main() -> int:
     write_ply(out / "lidar" / "map.ply", cen, gray, cnt)
     print(f"map: {len(points)} returns -> {len(cen)} voxels of {args.map_pitch} m", flush=True)
 
+    # The LiDAR's trajectory as used, in the world frame (TUM: stamp x y z qx qy qz qw), for the later steps.
+    from scipy.spatial.transform import Rotation
+
+    T_wl = T_align @ traj.T
+    q = Rotation.from_matrix(T_wl[:, :3, :3]).as_quat()
+    np.savetxt(out / "lidar" / "trajectory.tum", np.column_stack([traj.t * 1e-9, T_wl[:, :3, 3], q]),
+               fmt="%.9f %.6f %.6f %.6f %.8f %.8f %.8f %.8f", header=f"{LIDAR_FRAME} in the world frame")
+
     Kp, (W, H) = undist[2], undist[3]
     stamps = np.array([f["stamp_ns"] for f in frames], dtype=np.int64)
     T_wc = T_align @ traj.at(stamps) @ T_lidar_cam
@@ -454,8 +541,10 @@ def main() -> int:
     meta = {
         "inputs": {"bag": str(args.bag.resolve()),
                    "bag_metadata_sha256": sha256(bag_meta) if bag_meta.exists() else None,
-                   "trajectory": str(args.trajectory.resolve()), "trajectory_sha256": sha256(args.trajectory),
-                   "trajectory_frame": "imu" if args.trajectory.suffix == ".csv" else args.trajectory_frame},
+                   "trajectory": args.trajectory if from_bag else str(traj_path.resolve()),
+                   "trajectory_sha256": None if from_bag else sha256(traj_path),
+                   "trajectory_frame": odom_frame if from_bag else (
+                       "imu" if traj_path.suffix == ".csv" else args.trajectory_frame)},
         "options": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
         "T_lidar_imu": T_lidar_imu.round(7).tolist(), "T_lidar_camera": T_lidar_cam.round(7).tolist(),
         "T_world_trajectory": T_align.round(7).tolist(), "floor": floor,

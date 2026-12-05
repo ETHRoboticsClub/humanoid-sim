@@ -61,10 +61,14 @@ class Checker:
         frames = fr["frames"]
         idx = np.linspace(0, len(frames) - 1, min(n_frames, len(frames))).round().astype(int)
         self.frames = [frames[i] for i in idx]
-        T_lidar_imu = np.array(meta["T_lidar_imu"])
-        self.traj = read_trajectory(Path(meta["inputs"]["trajectory"]), meta["inputs"]["trajectory_frame"],
-                                    T_lidar_imu)
-        self.T_align = np.array(meta["T_world_trajectory"])
+        tum = data / "lidar" / "trajectory.tum"
+        if tum.exists():  # the LiDAR's poses as ingest.py used them, already in the world frame
+            self.traj = read_trajectory(tum, "lidar", np.eye(4))
+            self.T_align = np.eye(4)
+        else:
+            self.traj = read_trajectory(Path(meta["inputs"]["trajectory"]), meta["inputs"]["trajectory_frame"],
+                                        np.array(meta["T_lidar_imu"]))
+            self.T_align = np.array(meta["T_world_trajectory"])
         self.T_lidar_cam = np.array(meta["T_lidar_camera"])
         self.offset0_ns = int(meta["options"].get("camera_time_offset_s", 0.0) * 1e9)
         sw = np.load(data / "lidar" / "sweeps.npz")
