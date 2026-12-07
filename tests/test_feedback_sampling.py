@@ -139,7 +139,10 @@ def test_reset_takes_a_fresh_sample_for_those_envs_only():
 def test_the_profile_block_gives_the_measured_distribution():
     desc, profile = Description.load(), load_profile("ethrc_v1")
     s = FeedbackSampler.for_robot(desc, profile, 2, 5)
-    assert s.cycle_ns == CYCLE and s.cycles.tolist() == list(range(1, 11))
+    # The table counts the 1.5 ms cycles it was measured on, and the sampler scales it by the description's period.
+    # A description on another bus period (the V1 moves to 2 ms) needs the table re-measured on that bus first.
+    assert s.cycle_ns == CYCLE, "devices.feedback_sampling was measured on 1.5 ms cycles: re-measure it on this period"
+    assert s.cycles.tolist() == list(range(1, 11))
     pmf = torch.diff(torch.cat([torch.zeros(1, dtype=torch.float64), s._cdf, torch.ones(1, dtype=torch.float64)]))
     for k, p in MEASURED_PMF.items():
         assert pmf[k - 1].item() == pytest.approx(p, abs=1e-4)
