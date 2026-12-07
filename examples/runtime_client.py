@@ -22,7 +22,7 @@ import numpy as np
 from humanoid_sim.model.description import Description
 from humanoid_sim.runtime.abi import plant_abi as abi
 
-BUS_PERIOD_S = 0.0015  # Controls' EtherCAT cycle
+BUS_PERIOD_S = 0.002  # Controls' EtherCAT cycle, the V1 description's backend.control_period_s
 WAVE = {"shoulder_flexion_l": -0.6, "shoulder_flexion_r": 0.6, "elbow_flexion_l": 0.5, "elbow_flexion_r": 0.5,
         "left_shoulder_pitch_joint": -0.6, "right_shoulder_pitch_joint": -0.6,
         "left_elbow_joint": 0.5, "right_elbow_joint": 0.5}

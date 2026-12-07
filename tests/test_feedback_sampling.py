@@ -1,6 +1,8 @@
 """Feedback age: the drive feedback the master holds between the drive's samples (devices/sampling.py)."""
 
+import copy
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -144,6 +146,30 @@ def test_the_profile_block_gives_the_measured_distribution():
     for k, p in MEASURED_PMF.items():
         assert pmf[k - 1].item() == pytest.approx(p, abs=1e-4)
     assert (pmf * s.cycles).sum().item() * CYCLE / NS_PER_MS == pytest.approx(MEASURED_MEAN_MS, abs=0.01)
+
+
+def _desc(period_ns):
+    return SimpleNamespace(robot="ethrc_v1", control_period_ns=lambda: period_ns)
+
+
+def test_the_measured_cycle_keeps_the_spacing_on_a_description_with_another_bus_period():
+    """The V1 description moved its bus to 2 ms; the table still counts the 1.5 ms cycles it was measured on, so the
+    sampler is the one a 1.5 ms description without cycle_ns gave, draw for draw."""
+    profile = load_profile("ethrc_v1")
+    assert Description.load().control_period_ns() == 2_000_000
+    assert profile["devices"]["feedback_sampling"]["cycle_ns"] == CYCLE
+    before = copy.deepcopy(profile)
+    del before["devices"]["feedback_sampling"]["cycle_ns"]
+    for desc in (Description.load(), _desc(CYCLE)):
+        old = FeedbackSampler.for_robot(_desc(CYCLE), before, 64, 3, seed=7)
+        new = FeedbackSampler.for_robot(desc, profile, 64, 3, seed=7)
+        assert new.cycle_ns == old.cycle_ns == CYCLE and new.publish_delay_ns == old.publish_delay_ns
+        assert torch.equal(new.cycles, old.cycles) and torch.equal(new._cdf, old._cdf)
+        e, d, tick = 64, 3, 250_000
+        assert all(torch.equal(a, b) for a, b in zip(_run(new, e, d, 2000, tick), _run(old, e, d, 2000, tick),
+                                                     strict=True))
+    # Without cycle_ns the 2 ms description would stretch every spacing by 4/3.
+    assert FeedbackSampler.for_robot(Description.load(), before, 1, 1).cycle_ns == 2_000_000
 
 
 def test_a_robot_without_measured_sampling_has_none():

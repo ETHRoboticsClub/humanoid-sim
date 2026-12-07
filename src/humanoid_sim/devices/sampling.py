@@ -75,14 +75,16 @@ class FeedbackSampler:
 
     @classmethod
     def for_robot(cls, desc, profile: dict, num_envs: int, num_drives: int, **kw) -> FeedbackSampler | None:
-        """From the profile's ``devices.feedback_sampling`` (``cycles``, ``probability``) and the description's bus
-        cycle; None when the profile has no measured sampling."""
+        """From the profile's ``devices.feedback_sampling`` (``cycles``, ``probability``) and the bus cycle they count:
+        the block's ``cycle_ns``, the period they were measured on, else the description's bus cycle. None when the
+        profile has no measured sampling."""
         block = profile.get("devices", {}).get("feedback_sampling")
         if block is None:
             return None
-        cycle_ns = desc.control_period_ns()
+        cycle_ns = int(block["cycle_ns"]) if "cycle_ns" in block else desc.control_period_ns()
         if cycle_ns is None:
-            raise ValueError(f"{desc.robot}: devices.feedback_sampling needs the description's backend control_period_s")
+            raise ValueError(f"{desc.robot}: devices.feedback_sampling needs its cycle_ns or the description's backend "
+                             "control_period_s")
         kw.setdefault("publish_delay_ns", int(block.get("publish_delay_ns", 0)))
         return cls(num_envs, num_drives, cycle_ns=cycle_ns, cycles=[int(c) for c in block["cycles"]],
                    probability=[float(p) for p in block["probability"]], **kw)
