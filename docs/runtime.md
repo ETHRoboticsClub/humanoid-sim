@@ -511,7 +511,7 @@ import numpy as np
 from humanoid_sim.model.description import Description
 from humanoid_sim.runtime.abi import plant_abi as abi
 
-BUS_PERIOD_S = 0.0015  # this client's bus cycle
+BUS_PERIOD_S = 0.002  # this client's bus cycle
 SIM_STALE_NS = 500_000_000  # give up on a heartbeat older than this
 
 

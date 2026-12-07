@@ -38,7 +38,7 @@ def test_the_v1_is_reported_and_held_by_the_training_plants_models():
     assert m.active and m.reporting is not None and m.sampler is not None
     assert m.reporting.jitter is False  # the position's count jitter is Controls' fake drive's
     assert m.sampler.publish_delay_ns == profile["devices"]["feedback_sampling"]["publish_delay_ns"]
-    assert m.sampler.cycle_ns == desc.control_period_ns()
+    assert m.sampler.cycle_ns == profile["devices"]["feedback_sampling"]["cycle_ns"]  # the bus it was measured on
 
 
 def test_positions_are_whole_encoder_counts_within_half_a_count():

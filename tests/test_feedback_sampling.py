@@ -1,6 +1,8 @@
 """Feedback age: the drive feedback the master holds between the drive's samples (devices/sampling.py)."""
 
+import copy
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -139,14 +141,35 @@ def test_reset_takes_a_fresh_sample_for_those_envs_only():
 def test_the_profile_block_gives_the_measured_distribution():
     desc, profile = Description.load(), load_profile("ethrc_v1")
     s = FeedbackSampler.for_robot(desc, profile, 2, 5)
-    # The table counts the 1.5 ms cycles it was measured on, and the sampler scales it by the description's period.
-    # A description on another bus period (the V1 moves to 2 ms) needs the table re-measured on that bus first.
-    assert s.cycle_ns == CYCLE, "devices.feedback_sampling was measured on 1.5 ms cycles: re-measure it on this period"
-    assert s.cycles.tolist() == list(range(1, 11))
+    assert s.cycle_ns == CYCLE and s.cycles.tolist() == list(range(1, 11))
     pmf = torch.diff(torch.cat([torch.zeros(1, dtype=torch.float64), s._cdf, torch.ones(1, dtype=torch.float64)]))
     for k, p in MEASURED_PMF.items():
         assert pmf[k - 1].item() == pytest.approx(p, abs=1e-4)
     assert (pmf * s.cycles).sum().item() * CYCLE / NS_PER_MS == pytest.approx(MEASURED_MEAN_MS, abs=0.01)
+
+
+def _desc(period_ns):
+    return SimpleNamespace(robot="ethrc_v1", control_period_ns=lambda: period_ns)
+
+
+def test_the_measured_cycle_keeps_the_spacing_on_a_description_with_another_bus_period():
+    """The V1 description moved its bus to 2 ms; the table still counts the 1.5 ms cycles it was measured on, so the
+    sampler is the one a 1.5 ms description without cycle_ns gave, draw for draw."""
+    profile = load_profile("ethrc_v1")
+    assert Description.load().control_period_ns() == 2_000_000
+    assert profile["devices"]["feedback_sampling"]["cycle_ns"] == CYCLE
+    before = copy.deepcopy(profile)
+    del before["devices"]["feedback_sampling"]["cycle_ns"]
+    for desc in (Description.load(), _desc(CYCLE)):
+        old = FeedbackSampler.for_robot(_desc(CYCLE), before, 64, 3, seed=7)
+        new = FeedbackSampler.for_robot(desc, profile, 64, 3, seed=7)
+        assert new.cycle_ns == old.cycle_ns == CYCLE and new.publish_delay_ns == old.publish_delay_ns
+        assert torch.equal(new.cycles, old.cycles) and torch.equal(new._cdf, old._cdf)
+        e, d, tick = 64, 3, 250_000
+        assert all(torch.equal(a, b) for a, b in zip(_run(new, e, d, 2000, tick), _run(old, e, d, 2000, tick),
+                                                     strict=True))
+    # Without cycle_ns the 2 ms description would stretch every spacing by 4/3.
+    assert FeedbackSampler.for_robot(Description.load(), before, 1, 1).cycle_ns == 2_000_000
 
 
 def test_a_robot_without_measured_sampling_has_none():

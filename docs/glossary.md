@@ -28,7 +28,7 @@ The position gains in `actuators.yaml` (`baseline_position_gains`), per drive: f
 
 ### Bus period
 
-The EtherCAT cycle of Controls' master, the description's `backend.control_period_s` (1.5 ms in the V1 description pinned here; the V1 moves to 2 ms). A runtime client writes one demand record per bus cycle.
+The EtherCAT cycle of Controls' master, the description's `backend.control_period_s` (2 ms on the V1 and the G1). The V1's feedback sampling table counts the 1.5 ms cycles it was measured on (`devices.feedback_sampling.cycle_ns`). A runtime client writes one demand record per bus cycle.
 
 ### Calibration pose
 

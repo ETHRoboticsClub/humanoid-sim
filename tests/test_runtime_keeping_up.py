@@ -35,8 +35,8 @@ def _host(tmp_path):
 
 
 def _drive(host, client, steps: int, *, start: int = 0) -> np.ndarray:
-    """Step the host ``steps`` times, the client writing a demand on every bus cycle (1.5 ms, so one step in three
-    sees no new record), and return each step's wall cost in ms."""
+    """Step the host ``steps`` times, the client writing a demand on every bus cycle (the description's, 2 ms on
+    the V1: two records per 4 ms step), and return each step's wall cost in ms."""
     desc = Description.load("ethrc_v1")
     q, _ = host._named_pose(host.start_pose)
     dtype = host.sim.plant.cfg.dtype
