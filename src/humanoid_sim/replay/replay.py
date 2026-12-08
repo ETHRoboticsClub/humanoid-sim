@@ -10,6 +10,12 @@ Each drive is fed, at the recorded gains, PD law, no feed-forward or target velo
 The sim's drive-frame position, velocity and applied torque are scored against the drive's own measurements at
 the same times; positions as the drive reads them (its ``position_offset`` included).
 
+Solver gains (``solver_gains``): ``"capture"`` (the default) runs the solver PD at the capture's own gains, so the
+solver integrates each drive's PD; ``"baseline"`` keeps it at the description's baseline gains and shapes the capture's
+gains on top, as the training plant does by default (:attr:`~humanoid_sim.core.PlantCfg.solver_gains`), to score that
+scheme against the robot. Its demands may then lie outside the shaping's stable region; that is reported
+(``solver_gain_support``), not refused.
+
 Base: the capture was taken on a gantry that lets the base swing, mostly in yaw (tens of degrees, IMU
 |ω| up to about 1.8 rad/s). A fixed-base replay ignores that motion; with a base mode (on the asset built with base
 joints) the base follows the capture's IMU (:class:`~humanoid_sim.replay.base.BaseMotion`).
@@ -215,6 +221,8 @@ def solver_gains_of(sim: SimCore, stiffness: torch.Tensor, damping: torch.Tensor
     k0, d0 = plant.solver_map.joint_space_gains(kp, kd, standing)
     plant.drive_stiffness.copy_(kp)
     plant.drive_damping.copy_(kd)
+    plant.solver_stiffness.copy_(kp.expand_as(plant.solver_stiffness))
+    plant.solver_damping.copy_(kd.expand_as(plant.solver_damping))
     plant.k0.copy_(k0.expand_as(plant.k0))
     plant.d0.copy_(d0.expand_as(plant.d0))
     robot = sim.backend.robot
@@ -224,25 +232,38 @@ def solver_gains_of(sim: SimCore, stiffness: torch.Tensor, damping: torch.Tensor
     robot.write_joint_damping_to_sim_index(damping=plant.d0[:, a].float().to(robot.device), joint_ids=ids)
 
 
-def _run(capture: ExcitationCapture, sim: SimCore, run: _Run, on_step) -> None:
+SOLVER_GAINS = ("capture", "baseline")
+
+
+def baseline_gains(desc, drives: list[str]) -> tuple[torch.Tensor, torch.Tensor]:
+    """The description's baseline position gains ``[D]`` (stiffness, damping) of ``drives``."""
+    return (torch.tensor([desc.drives[d].baseline_stiffness for d in drives], dtype=torch.float64),
+            torch.tensor([desc.drives[d].baseline_damping for d in drives], dtype=torch.float64))
+
+
+def _run(capture: ExcitationCapture, sim: SimCore, run: _Run, on_step, solver_gains: str = "capture") -> None:
     sim.set_base_acceleration(None)
     try:
-        _run_steps(capture, sim, run, on_step)
+        _run_steps(capture, sim, run, on_step, solver_gains)
     finally:
         sim.set_base_acceleration(None)
 
 
-def _run_steps(capture: ExcitationCapture, sim: SimCore, run: _Run, on_step) -> None:
-    """Every env replays the capture from its first sample; ``on_step(k, feedback)`` after each step."""
+def _run_steps(capture: ExcitationCapture, sim: SimCore, run: _Run, on_step, solver_gains: str = "capture") -> None:
+    """Every env replays the capture from its first sample; ``on_step(k, feedback)`` after each step. The solver PD
+    runs at the capture's gains or (``solver_gains="baseline"``) the description's baseline gains."""
+    if solver_gains not in SOLVER_GAINS:
+        raise ValueError(f"solver_gains {solver_gains!r}: one of {', '.join(SOLVER_GAINS)}")
     plant = sim.plant
     drives, e, dev, dt = plant.map.drive_names, plant.num_envs, plant.cfg.device, plant.cfg.dtype
     gains = capture.gains()
     from humanoid_sim.replay.gains import gain_support
 
-    run.gain_support = gain_support(capture, plant, gains=gains)
+    run.gain_support = gain_support(capture, plant, gains=gains, solver_gains=solver_gains)
     kp = torch.tensor([[gains[d].stiffness for d in drives]], dtype=dt, device=dev).expand(e, -1)
     kd = torch.tensor([[gains[d].damping for d in drives]], dtype=dt, device=dev).expand(e, -1)
-    solver_gains_of(sim, kp[0], kd[0])
+    # Either way the solver gains are set here, so a replay never inherits an earlier one's.
+    solver_gains_of(sim, *((kp[0], kd[0]) if solver_gains == "capture" else baseline_gains(plant.desc, drives)))
     pdo = capture.pdo()
     read0 = np.array([sample_linear(pdo[d].t_ns, pdo[d]["native_position_rad"], run.t_grid[:1])[0] for d in drives])
     # Each env starts where its drives read the capture's first sample: truth = reading - the drive's offset.
@@ -293,17 +314,18 @@ def _run_steps(capture: ExcitationCapture, sim: SimCore, run: _Run, on_step) -> 
         raise RuntimeError("demands in flight overflowed the drive queue: latency too long for its capacity")
     from humanoid_sim.replay.gains import check_run_gain_support
 
-    run.gain_support.update(check_run_gain_support(plant))
+    run.gain_support.update(check_run_gain_support(plant, refuse=solver_gains == "capture"))
 
 
 def replay(capture: ExcitationCapture, sim: SimCore, *, duration_s: float | None = None,
            base_motion: str | None = None, demand_delay_ns: int = 0, source: str = "drive",
            latency_ns: int = 0, commands: DriveCommands | None = None,
            base_acceleration: AccelerationCfg | AccelerationSignal | None = None,
-           effort=None) -> ReplayResult:
+           effort=None, solver_gains: str = "capture") -> ReplayResult:
     """Replay on env 0. ``base_motion``: None (fixed base) or a :data:`~humanoid_sim.replay.base.BASE_MODES`
     mode. ``demand_delay_ns`` (``source="drive"``): apply the demand recorded at ``t`` at ``t + delay``;
-    ``latency_ns`` (``source="command"``): from a frame's stamp to its targets taking effect."""
+    ``latency_ns`` (``source="command"``): from a frame's stamp to its targets taking effect. ``solver_gains``:
+    ``"capture"`` or ``"baseline"`` (module docstring)."""
     sim.set_base_acceleration(None)  # preparation failures must not retain an earlier setting
     plant = sim.plant
     if effort is not None:
@@ -340,7 +362,7 @@ def replay(capture: ExcitationCapture, sim: SimCore, *, duration_s: float | None
             force = sim.backend.contacts.data.net_forces_w.torch
             contact_peak = torch.maximum(contact_peak, torch.linalg.vector_norm(force, dim=-1).amax())
 
-    _run(capture, sim, run, record)
+    _run(capture, sim, run, record, solver_gains)
     out = {name: acc[key].cpu().double().numpy() for name, key in
            zip(("position", "velocity", "applied", "demanded"), keys, strict=True)}
     out["joint_q"] = acc_q.cpu().double().numpy()
@@ -372,6 +394,7 @@ def replay(capture: ExcitationCapture, sim: SimCore, *, duration_s: float | None
         effort_arrays, extra["effort_comparison"] = effort.compare(run.t_meas, out["applied"][:, ids])
     return ReplayResult(capture.dataset_id, sim.period_ns, plant.map.drive_names, run.t_meas, out, run.real, demand,
                         meta={"name": capture.name, "base": base_motion or "fixed", "source": source,
+                              "solver_gains": solver_gains,
                               "demand_delay_ns": demand_delay_ns, "latency_ns": np.asarray(latency_ns).tolist(),
                               **plant.desc.identity(), "solver_gain_support": run.gain_support,
                               "capture_coordinates": validate_capture_coordinates(capture, plant.desc), **extra},
@@ -383,10 +406,11 @@ def replay_position_rms(capture: ExcitationCapture, sim: SimCore, *, duration_s:
                         delays_ns: np.ndarray | None = None, source: str = "drive",
                         latency_ns: np.ndarray | None = None,
                         commands: DriveCommands | None = None,
-                        base_acceleration: AccelerationCfg | AccelerationSignal | None = None) -> torch.Tensor:
+                        base_acceleration: AccelerationCfg | AccelerationSignal | None = None,
+                        solver_gains: str = "capture") -> torch.Tensor:
     """Every env replays the capture (with its own demand delay if ``delays_ns`` ``[E]`` is given, or, from the
     commands, its own ``latency_ns`` ``[E]``); position RMS (sim − measured) per env and drive ``[E, D]``, after
-    ``skip_s``. Accumulated on the device: nothing leaves it until the end."""
+    ``skip_s``. Accumulated on the device: nothing leaves it until the end. ``solver_gains`` as for :func:`replay`."""
     sim.set_base_acceleration(None)  # preparation failures must not retain an earlier setting
     plant = sim.plant
     run = _prepare(capture, sim, duration_s, base_motion, delays_ns, source, latency_ns, commands, base_acceleration)
@@ -405,6 +429,6 @@ def replay_position_rms(capture: ExcitationCapture, sim: SimCore, *, duration_s:
             err = (fb.position_rad.float() + offset - real[k]) * valid[k]
             sq.add_(err * err)
 
-    _run(capture, sim, run, record)
+    _run(capture, sim, run, record, solver_gains)
     count = valid[first:].sum(0).clamp(min=1).float()
     return (sq / count).sqrt()

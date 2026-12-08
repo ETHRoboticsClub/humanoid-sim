@@ -207,8 +207,9 @@ def robot_only(case: Case, root: Path, desc, drives: list[str]) -> CaseRun:
     return CaseRun(case, compare(robot, None, hip_pair(desc, drives)), {"bag": bag.dataset_id})
 
 
-def run_case(case: Case, root: Path, sim, *, base: str = "orientation") -> CaseRun:
-    """Replay the case's window on ``sim`` (built with base joints) and compare it with the robot."""
+def run_case(case: Case, root: Path, sim, *, base: str = "orientation", solver_gains: str = "capture") -> CaseRun:
+    """Replay the case's window on ``sim`` (built with base joints) and compare it with the robot. ``solver_gains``: as
+    for :func:`~humanoid_sim.replay.replay.replay`."""
     from humanoid_sim.replay.replay import replay
 
     desc, drives = sim.desc, list(sim.plant.map.drive_names)
@@ -218,7 +219,8 @@ def run_case(case: Case, root: Path, sim, *, base: str = "orientation") -> CaseR
     bag = BagCapture(root, drives=drives, window_s=(start_s, case.window_s[1]))
     commands = drive_commands(bag, desc, drives)
     latency = command_latency_ns(sim)
-    res = replay(bag, sim, base_motion=base, source="command", latency_ns=latency, commands=commands)
+    res = replay(bag, sim, base_motion=base, source="command", latency_ns=latency, commands=commands,
+                 solver_gains=solver_gains)
     start, end = window_ns(bag, case.window_s)
     robot = robot_signals(bag, commands, start, end)
     simulated = sim_signals(res, commands, robot.t_ns)
