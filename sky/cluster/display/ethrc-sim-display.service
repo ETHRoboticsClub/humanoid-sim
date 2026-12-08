@@ -1,0 +1,11 @@
+[Unit]
+Description=NVIDIA Xorg display for the Isaac simulation viewport
+After=network.target
+
+[Service]
+ExecStart=/usr/lib/xorg/Xorg :99 -config /etc/ethrc-sim/xorg.conf -auth /var/lib/ethrc-sim/display/Xauthority -nolisten tcp -noreset -logfile /var/lib/ethrc-sim/display/Xorg.log
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

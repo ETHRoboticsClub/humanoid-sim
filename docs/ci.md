@@ -6,7 +6,7 @@ humanoid-sim is a public repository, so CI runs on GitHub-hosted runners only. N
 
 | Workflow | Triggers | What runs | Timeout |
 |---|---|---|---|
-| `CI` (`ci.yaml`) | pull request, push to master | `changes` decides whether anything besides Markdown and `docs/images` changed and whether the run has secrets. If it changed code and has secrets: `cpu-contracts` (ruff, `pytest -m "not physics and not data"` on `ubuntu-24.04`) and `controls-pins` (humanoid-urdf against Controls' pin). `ci-ok` always runs and passes when those passed or were skipped by the path filter | 20 min |
+| `CI` (`ci.yaml`) | pull request, push to master | `changes` decides whether anything besides Markdown and `docs/images` changed and whether the run has secrets. If it changed code and has secrets: `cpu-contracts` (ruff, `pytest -m "not physics and not data"` on `ubuntu-24.04`) `controls-pins` (humanoid-urdf against Controls' pin) and `cluster` (`tests/test_cluster_compose.py`: the cloud overlay resolved by Controls' `containers/compose.py` at `CONTROLS_REF`). `cluster` runs only when `sky/cluster/`, `tests/test_cluster_compose.py`, `src/humanoid_sim/runtime/abi/` or `ci.yaml` changed; it fails with the `CONTROLS_DIR` message until `CONTROLS_REF` has `containers/compose.py`, so such changes merge only once Controls master has it. `ci-ok` always runs and passes when those passed or were skipped by the path filter | 20 min |
 | `Physics` (`physics.yaml`) | the `physics` label on a pull request from this repository, manual dispatch, nightly at 02:00 UTC | `isaaclab-image`: builds the Isaac Lab image, the V1's assets and both G1s', and runs `pytest -m physics` on the CPU, on `ubuntu-24.04` | 3 h |
 
 `ci-ok` is the check to require on master. It is not affected by the path filter, which is why the filter is a job and not a workflow `paths` setting. `Physics` is informational and not a dependency of `ci-ok`. A newer push to the same ref cancels the run in progress.
@@ -16,7 +16,7 @@ humanoid-sim is a public repository, so CI runs on GitHub-hosted runners only. N
 The humanoid-urdf submodule and Controls are private. The jobs that need them mint a short-lived installation token with `actions/create-github-app-token` from the "ETHRC CI read" GitHub App:
 
 - The app has Contents read on humanoid-urdf and ETHRC-Humanoid-Controls only. Its ID is the repository variable `CI_READ_APP_ID` and its private key is the repository secret `CI_READ_PRIVATE_KEY`.
-- Each job narrows the token with `repositories:` to the one repository it needs: humanoid-urdf for `cpu-contracts` and `isaaclab-image`, ETHRC-Humanoid-Controls for `controls-pins`. The token expires with the job.
+- Each job narrows the token with `repositories:` to the one repository it needs: humanoid-urdf for `cpu-contracts` and `isaaclab-image`, ETHRC-Humanoid-Controls for `controls-pins`, both for `cluster`. The token expires with the job.
 - Checkouts use `persist-credentials: false`, so the token is not left in the workspace's git config.
 - The key is rotated when someone with write access leaves the organisation.
 
