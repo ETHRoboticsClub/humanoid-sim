@@ -32,9 +32,8 @@ import json
 import time
 from pathlib import Path
 
-import numpy as np
-
 import board as board_mod
+import numpy as np
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".heic", ".tif", ".tiff"}
 

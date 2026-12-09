@@ -413,6 +413,9 @@ objects = WorldObjects(moving=(person,), free=(crate,))
 | `box` | full extents `(x, y, z)` |
 | `capsule` | `(radius, height)` along z, the height being the straight part |
 | `cylinder` | `(radius, height)` along z |
+| `mesh` (free objects only) | full extents `(x, y, z)`; `usd` names the object's file |
+
+A `mesh` object has its own shape: a USD file with a textured mesh for the cameras and convex pieces for the solver, the centre of mass and the inertia authored for 1 kg and scaled to `mass_kg` when it is spawned. `write_mesh_object` in `src/humanoid_sim/world/mesh_object.py` writes one; `real2sim/object_usd.py` does it for an object fitted to a capture. Its origin is the middle of its extents, so `position_m` is its centre, as for the other shapes. In an objects file: `{"name": "mug", "shape": "mesh", "size": [0.087, 0.087, 0.095], "usd": "mug.usdc", ...}`, the path relative to the objects file.
 
 Positions are the body's centre, `yaw` turns it about the vertical, both in the env's frame: the world frame shifted by the env's origin (`scene.env_origins`; the world origin in a scene with static boxes). `friction` is the contact friction, static and dynamic. The solver takes the larger of the two shapes' friction in a contact, so an object with friction 1.0 overrides a robot whose friction is randomized below 1.0; give an object the friction it should have.
 

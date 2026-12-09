@@ -3,6 +3,7 @@ driven, picks the station's prop off the table, lifts it and holds it, from a sa
 
     python real2sim/sim/pick.py --scene outputs/real2sim/station/station.json --out outputs/real2sim/pick/run_0
     python real2sim/sim/pick.py --scene ... --out ... --render    # with Kit: head cameras and two observers
+    python real2sim/sim/pick.py --scene ... --out ... --layers    # with Kit: what composite.py compares
 
 Physics is Isaac Lab on Newton, MJWarp at a 5 ms period (RK4, the profile's solver settings, a contact pool of 256),
 the robot on the fixed base the RTX sensor session uses (``SensorSession``: welded at the spawn point in its home
@@ -47,6 +48,7 @@ CONTACT_SENSOR = "prop_contacts"
 OBSERVERS = {"observer_front": ((1.30, -1.05, 1.45), (0.25, -0.10, 0.85)),
              "observer_back": ((-0.75, -0.80, 1.55), (0.50, -0.05, 0.80))}
 OBSERVER_SIZE = (960, 540)
+LAYERS_AT_NS = 900_000_000  # --layers: the prop at rest, before the reach (PickTiming.settle)
 STILL_STREAMS = (("sim-d435", "rgb"), ("sim-zed", "left"))
 
 
@@ -84,7 +86,7 @@ def contact_sensor():
                             history_length=1, track_air_time=False)
 
 
-def observer_cameras(usd: Path, pelvis_z: float) -> dict:
+def observer_cameras(usd: Path, pelvis_z: float, depth: bool = False) -> dict:
     """The observers as Isaac Lab cameras on the welded pelvis (the pelvis at the origin, ``pelvis_z`` up)."""
     import isaaclab.sim as sim_utils
     from isaaclab.sensors.camera import CameraCfg
@@ -98,7 +100,7 @@ def observer_cameras(usd: Path, pelvis_z: float) -> dict:
         pos = (eye[0], eye[1], eye[2] - pelvis_z)
         out[name] = CameraCfg(
             prim_path=f"{ROBOT_PRIM}/{pelvis}/{name}", update_period=0.0, width=OBSERVER_SIZE[0],
-            height=OBSERVER_SIZE[1], data_types=["rgb"],
+            height=OBSERVER_SIZE[1], data_types=["rgb", *(["distance_to_image_plane"] if depth else [])],
             spawn=sim_utils.PinholeCameraCfg(focal_length=16.0, clipping_range=(0.05, 1000.0)),
             offset=CameraCfg.OffsetCfg(pos=pos, rot=look_at_xyzw(eye, target), convention="world"),
             renderer_cfg=IsaacRtxRendererCfg())
@@ -242,7 +244,7 @@ def build(args, scene: dict):
     base_z = height + STANDING_CLEARANCE_M
     entities = {CONTACT_SENSOR: contact_sensor()}
     if args.render:
-        entities.update(observer_cameras(usd, base_z))
+        entities.update(observer_cameras(usd, base_z, depth=args.layers))
     patch_sim_core(entities)
     if args.render:
         from humanoid_sim.sensors.session import SensorSession, SessionCfg
@@ -283,12 +285,16 @@ def main() -> None:
     p.add_argument("--scene", required=True, help="the station manifest (build_station.py)")
     p.add_argument("--out", required=True)
     p.add_argument("--render", action="store_true", help="Kit: render the head cameras and observers")
+    p.add_argument("--layers", action="store_true",
+                   help="with Kit: instead of the video, the observers' images before the reach and at the end of the "
+                        "hold, of everything, of the robot and prop, of the prop and of the splat alone (layers/*.npz)")
     p.add_argument("--rig", default="g1-cameras-d435", help="the extra rig with the head cameras (rigs.EXTRAS)")
     p.add_argument("--fps", type=float, default=15.0, help="frames per second rendered with --render")
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--assets", default=str(REPO / "outputs" / "assets"))
     p.add_argument("--grip", default=None, help="JSON of Grip fields to override (pick_plan.py)")
     args = p.parse_args()
+    args.render |= args.layers
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     scene = load_scene(Path(args.scene))
@@ -332,7 +338,9 @@ def main() -> None:
         for k in range(steps):
             if k % every == 0:
                 pick.control()
-            if session is not None and sim.t_ns >= next_render:
+            if args.layers and sim.t_ns == LAYERS_AT_NS:
+                save_layers(session, out, "rest", render_ns)
+            if session is not None and not args.layers and sim.t_ns >= next_render:
                 save_frames(session, out, frames, render_ns)
                 frames += 1
                 next_render += render_ns
@@ -340,7 +348,9 @@ def main() -> None:
             sim.step()
             physics_ms.append(1e3 * (time.perf_counter() - t))
         pick.control()  # the state at the end
-        if session is not None:
+        if args.layers:
+            save_layers(session, out, "held", render_ns)
+        elif session is not None:
             save_frames(session, out, frames, render_ns, still=True)
             frames += 1
         result = pick.result()
@@ -371,6 +381,47 @@ def main() -> None:
             sim.close()
         if kit is not None:
             kit.close()
+
+
+def save_layers(session, out: Path, tag: str, dt_ns: int, renders: int = 12) -> None:
+    """The observers' views now, each rendered with parts of the stage hidden: ``full``, ``mesh`` (no splat: the robot
+    and the prop), ``prop`` (the prop alone) and ``splat`` (the splat alone); the depth to the image plane of the
+    middle two; the camera's matrix and its pose (OpenCV axes, world frame)."""
+    import isaaclab.sim as sim_utils
+    from pxr import UsdGeom
+
+    from humanoid_sim.sensors.geometry import quat_matrix
+    from humanoid_sim.sensors.rtx import SPLAT_PRIM
+
+    env = "/World/envs/env_0"
+    stage = sim_utils.get_current_stage()
+    parts = {"splat": SPLAT_PRIM, "robot": f"{env}/Robot", "prop": f"{env}/Objects"}
+    for path in parts.values():
+        if not stage.GetPrimAtPath(path).IsValid():
+            raise RuntimeError(f"no prim at {path}")
+    sim = session.sim
+    data = {name: {} for name in OBSERVERS}
+    for layer, shown in (("full", ("splat", "robot", "prop")), ("mesh", ("robot", "prop")), ("prop", ("prop",)),
+                         ("splat", ("splat",)), ("restored", ("splat", "robot", "prop"))):
+        for part, path in parts.items():
+            UsdGeom.Imageable(stage.GetPrimAtPath(path)).GetVisibilityAttr().Set(
+                UsdGeom.Tokens.inherited if part in shown else UsdGeom.Tokens.invisible)
+        for _ in range(renders):  # the denoiser's history forgets the hidden parts
+            session.render_at(sim.t_ns, dt_ns)
+        for name in OBSERVERS:
+            camera = sim.backend.scene[name]
+            camera.update(dt_ns / 1e9, force_recompute=True)
+            data[name][f"rgb_{layer}"] = camera.data.output["rgb"][0, ..., :3].cpu().numpy()
+            if layer in ("mesh", "prop"):
+                data[name][f"depth_{layer}"] = camera.data.output["distance_to_image_plane"][0, ..., 0].cpu().numpy()
+    (out / "layers").mkdir(exist_ok=True)
+    for name in OBSERVERS:
+        camera = sim.backend.scene[name]
+        T = np.eye(4)
+        T[:3, :3] = quat_matrix(camera.data.quat_w_ros.torch[0].double().cpu().numpy())
+        T[:3, 3] = camera.data.pos_w.torch[0].double().cpu().numpy()
+        np.savez_compressed(out / "layers" / f"{tag}_{name}.npz", **data[name], T_world_camera=T,
+                            K=camera.data.intrinsic_matrices.torch[0].double().cpu().numpy())
 
 
 def save_frames(session, out: Path, index: int, dt_ns: int, *, still: bool = False) -> None:

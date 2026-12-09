@@ -42,7 +42,10 @@ if [ ! -d "$CONDA_HOME/envs/robosnap-asset" ]; then
     (cd "$RS" && bash scripts/setup_auto_sources.sh --skip-vggt --skip-lyra --skip-hunyuan) || exit 1
   else
     echo "building the envs (RoboSnap's installer, about an hour the first time)"
-    (cd "$RS" && MAX_JOBS=${MAX_JOBS:-4} bash scripts/install_auto_pipeline.sh -y --skip-lyra --skip-sim) \
+    # Without the installer's other index, pypi.ngc.nvidia.com: its name no longer resolves (2026-12-09), and pip
+    # waits through five retries of it for every package.
+    (cd "$RS" && PIP_EXTRA_INDEX_URLS=https://download.pytorch.org/whl/cu121 MAX_JOBS=${MAX_JOBS:-4} \
+      bash scripts/install_auto_pipeline.sh -y --skip-lyra --skip-sim) \
       > "$WORK/install.log" 2>&1 || { tail -60 "$WORK/install.log"; exit 1; }
     tar -C "$CONDA_HOME/envs" -cf - robosnap-sam3 robosnap-asset | "$AWS" s3 cp --only-show-errors - "$ENV_CACHE" \
       --expected-size 60000000000 || echo "env cache upload failed (the run goes on)"

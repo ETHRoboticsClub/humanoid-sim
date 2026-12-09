@@ -153,3 +153,25 @@ def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
                          np.linspace(0, CUP_HEIGHT, 500))
     assert 0.2 * solid < tm.volume < 0.35 * solid  # about 4 mm of a 40 mm radius, and the floor
     assert uv.min() >= 0 and uv.max() <= 1
+
+
+def test_kits_picture_and_the_depth_composite_agree_where_the_splat_hides_the_mesh():
+    """A mesh 1 m away, its lower quarter behind a splat 0.9 m away; Kit's picture right, then with the mesh drawn over."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "sim"))
+    from composite import compare
+
+    shape = (80, 120)
+    rng = np.random.default_rng(0)
+    mesh, splat = (rng.integers(lo, lo + 30, (*shape, 3)).astype(np.uint8) for lo in (20, 190))
+    depth, splat_depth = np.full(shape, np.inf), np.full(shape, 2.0)
+    depth[20:60, 30:90] = 1.0
+    splat_depth[50:60] = 0.9
+    full = np.where((depth < splat_depth)[..., None], mesh, splat)
+    view = {"rgb_full": full, "rgb_mesh": mesh, "rgb_splat": splat, "depth_mesh": depth, "depth_prop": depth,
+            "K": np.array([[100.0, 0, 60], [0, 100.0, 40], [0, 0, 1]]), "T_world_camera": np.eye(4)}
+    report, composite, _ = compare(view, splat.astype(float), splat_depth, 30.0, 0.705)
+    assert report["prop"]["agree"] == 1.0 and report["prop"]["hidden_by_splat_kit"] == 0.25
+    assert np.abs(composite.astype(int) - full).max() <= 1
+    view["rgb_full"] = np.where(np.isfinite(depth)[..., None], mesh, splat)
+    report, _, _ = compare(view, splat.astype(float), splat_depth, 30.0, 0.705)
+    assert report["prop"]["agree"] == 0.75 and report["prop"]["hidden_by_splat_kit"] == 0.0

@@ -4,6 +4,7 @@
 # pick, the summary), then real2sim/sky/post.sh on the host (videos, and everything to S3).
 #   sky launch -y -d -c r2s-pick -i 10 --down --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
 #   sky exec r2s-pick -d --env STAGES="picks summary" --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
+# STAGES="layers composite" checks Kit's splat against a gsplat render composited by depth (real2sim/sim/composite.py).
 # A fitted object instead of the can: OBJECT, a folder with object_usd.py's files (s3://..., or a path on the node that
 # a file mount puts there), and GRIP, pick_plan.py's Grip fields for it, as JSON.
 # RTX needs RT cores (L4, L40S); Kit wants 32 GB of host memory. Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/
@@ -78,6 +79,13 @@ run: |
     -v "$HOME/cache/nvidia":/root/.cache/nvidia -v "$HOME/cache/nv":/root/.nv -v "$HOME/cache/hsim":/root/.cache/humanoid-sim \
     -v /dev/shm:/dev/shm -w /workspace/humanoid-sim humanoid-sim:kit bash real2sim/sim/run_station.sh
   rc=$?
+  case " $STAGES " in *" composite "*)  # composite.py on the layers stage's views, in the splat trainer's image (gsplat)
+    sudo docker build -q -t r2s-splat -f real2sim/splat/Dockerfile real2sim/splat | tail -1
+    sudo docker run --rm --gpus all -v "$PWD":/repo:ro -v "$HOME/outputs":/outputs -v /data/hangar:/data/hangar:ro \
+      r2s-splat python3 /repo/real2sim/sim/composite.py --layers /outputs/real2sim/layers/layers \
+      --ply /data/hangar/hangar_splat.ply --parts /outputs/real2sim/station/station_splat_parts.json \
+      --out /outputs/real2sim/composite || rc=1 ;;
+  esac
   sudo chown -R "$(id -u):$(id -g)" "$HOME/outputs"  # the container writes as root; post.sh runs as the user
   OUT="$HOME/outputs/real2sim" bash real2sim/sky/post.sh || rc=1
   if [ "$rc" != 0 ] && [ "${HOLD_ON_FAIL_S:-0}" -gt 0 ]; then

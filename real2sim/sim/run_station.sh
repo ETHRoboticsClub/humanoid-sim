@@ -3,7 +3,7 @@
 # driven hands, the saved scene (build_station.py), N picks each in a fresh process from the saved scene (the reopen
 # test), one rendered pick (head cameras, observers), and the summary.
 #   HANGAR=/data/hangar N=5 OUT=outputs/real2sim bash real2sim/sim/run_station.sh
-# STAGES picks a subset: "asset station picks render summary" (default: all). OBJECT (a prop.json, object_usd.py) and
+# STAGES picks a subset: "asset station picks render summary" (default), and "layers", composite.py's input. OBJECT (a prop.json, object_usd.py) and
 # GRIP (JSON of Grip's fields) put a fitted object on the table instead of the can.
 set -uo pipefail
 HANGAR=${HANGAR:-/data/hangar}
@@ -33,6 +33,11 @@ if has render && [ $failed = 0 ]; then
   python real2sim/sim/pick.py --scene "$OUT/station/station.json" --out "$OUT/picks/render" --render \
     > "$OUT/picks/render.log" 2>&1 || { echo "render failed:"; tail -40 "$OUT/picks/render.log"; failed=1; }
   tail -1 "$OUT/picks/render.log"
+fi
+if has layers && [ $failed = 0 ]; then
+  python real2sim/sim/pick.py --scene "$OUT/station/station.json" --out "$OUT/layers" --layers \
+    > "$OUT/layers.log" 2>&1 || { echo "layers failed:"; tail -40 "$OUT/layers.log"; failed=1; }
+  tail -1 "$OUT/layers.log"
 fi
 if has summary; then
   python real2sim/sim/summarize.py "$OUT/picks" > "$OUT/summary.json" && cat "$OUT/summary.json" || failed=1

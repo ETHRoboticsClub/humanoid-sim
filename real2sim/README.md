@@ -17,7 +17,13 @@ torso), so cameras, LiDAR map, collision and objects share that frame without an
 | A3 static map | `lidar_map.py` | laptop CPU (1 min) | the sweeps | static and moved returns (free-space carving), floor flatness, surface heights |
 | A4 collision | `collision.py` | laptop CPU | the static map | convex pieces (world/hulls.py .npz) via the #154 fitter, a room USD with a spawn point |
 | A5 splat | `splat/`, `sky/splat.sky.yaml` | GPU node (L4, 30 min) | the dataset | a 3DGS PLY (gsplat 1.5.3) trained with the GLIM poses fixed and the LiDAR as depth, scored on held-out frames, as USD (details: `splat/README.md`) |
+| B1 object capture | `phone_ingest.py` (with the printed board of `board.py`), or `phone_ingest.py --frames-only` and `phone_sfm.py` (any video, the scale from one known dimension) | laptop CPU | a phone video around the object | a dataset in A1's format |
+| B2 masks | `object_gen/segment.py` (SAM 3, GPU node), or `object_gen/segment_sam2.py` (SAM 2.1, laptop) | see left | the dataset | the object's mask in every frame |
+| B3 shape | `object_gen/generate.py` (SAM 3D Objects, GPU node), or `object_fit.py --turned` for a round object | see left | frames and masks | a mesh; from SAM 3D without a size |
+| B4 fit | `object_fit.py`, `object_physics.py`, `object_turned.py` | laptop CPU (40 s) | dataset, masks, meshes | the object at scale, textured, with a convex collider, mass properties, held-out checks, rest and tilt tests |
+| B5 export | `object_usd.py` | laptop CPU | the fit | the file humanoid-sim spawns (`world/mesh_object.py`) and `prop.json` for the station |
 | C station + pick | `sim/`, `sky/pick.sky.yaml` | GPU node (Kit image) | the hangar splat + a prop | a saved station scene, a scripted Dex3 pick, renders |
+| C composite check | `sim/composite.py` | GPU node | the station's views, the splat's PLY | how Kit's picture compares with a splat render and the meshes put together by depth |
 
 Trajectories ingest.py takes (GLIM is the SLAM we use):
 

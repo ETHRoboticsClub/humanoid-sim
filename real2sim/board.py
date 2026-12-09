@@ -34,7 +34,6 @@ def board(square_m: float = SQUARE_MM / 1000.0):
 
 def write_pdf(path: Path, dpi: int = 300) -> dict:
     """The board centred on an A4 page at ``dpi``, as a PDF that prints at true size."""
-    import cv2
     import numpy as np
     from PIL import Image, ImageDraw
 
