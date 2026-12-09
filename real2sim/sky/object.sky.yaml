@@ -6,6 +6,7 @@
 #   sky launch -y -d -c r2s-object -i 10 --down --secret HF_TOKEN --env NAME=mug --env PROMPT="white mug" \
 #     --env COMMIT=$(git rev-parse --short HEAD) real2sim/sky/object.sky.yaml
 #   (with HF_TOKEN exported from an account that accepted SAM 3's and SAM 3D Objects' licences on Hugging Face)
+# A dataset that brings objects/NAME/masks.json and masks/ (segment_sam2.py's) skips SAM 3 and needs no PROMPT.
 # Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-object/<RUN_ID>/objects/NAME/ (masks/, masks.json,
 # sam3d/); sync them into DATA/objects/NAME/ and run object_fit.py.
 name: real2sim-object
@@ -32,6 +33,7 @@ envs:
   ROBOSNAP_COMMIT: 596792fe4cbab0b9ca062d103710c478144a0e6c
   RUN_ID: ""
   COMMIT: ""
+  ENV_ONLY: "0"  # 1: only build and cache the environments (no Hugging Face access needed)
   HOLD_S: "0"  # after a success, hold the node this long (s) for a next job
   HOLD_ON_FAIL_S: "1200"
   ARTIFACTS: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-object

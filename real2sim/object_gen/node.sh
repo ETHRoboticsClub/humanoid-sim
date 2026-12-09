@@ -3,14 +3,18 @@
 #  1. RoboSnap's commit-pinned SAM 3 and SAM 3D Objects environments (its installer, robosnap-sam3 and robosnap-asset;
 #     Lyra and the sim env skipped), built once and then cached on S3 as a tarball of the two conda envs;
 #  2. the checkpoints (SAM 3D's are gated on Hugging Face: HF_TOKEN of an account that accepted the licence);
-#  3. segment.py (SAM 3 masks of PROMPT in every frame), then generate.py (SAM 3D meshes from VIEWS frames);
+#  3. segment.py (SAM 3 masks of PROMPT in every frame; skipped, SAM 3's checkpoint too, when the dataset brings
+#     masks, e.g. segment_sam2.py's), then generate.py (SAM 3D meshes from VIEWS frames);
 #  4. the masks and meshes to $ARTIFACTS/$RUN_ID on S3, with presigned links (2 days).
+# ENV_ONLY=1 stops after 1: the environments cached for a later run, which needs no Hugging Face access.
 # object_fit.py then runs on the laptop. On a failure the job holds the node HOLD_ON_FAIL_S for a fixed job.
 set -uo pipefail
 NAME=${NAME:?a name for the object}
-PROMPT=${PROMPT:?what the object is, for SAM 3}
 VIEWS=${VIEWS:-3}
 DATA=${DATA:-/data/object}
+MASKS=$DATA/objects/$NAME/masks.json
+[ -f "$MASKS" ] || [ "${ENV_ONLY:-0}" = 1 ] || PROMPT=${PROMPT:?what the object is, for SAM 3}
+PROMPT=${PROMPT:-}
 RUN_ID=${RUN_ID:-$(date -u +%Y-%m-%d-%H%M)-$NAME}
 ROBOSNAP_COMMIT=${ROBOSNAP_COMMIT:?}
 ARTIFACTS=${ARTIFACTS:-s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-object}
@@ -26,6 +30,7 @@ t_start=$(date +%s)
 mkdir -p "$WORK" || exit 1
 for p in "$DATA"/*; do [ "$(basename "$p")" = objects ] || ln -sfn "$(readlink -f "$p")" "$WORK/$(basename "$p")"; done
 mkdir -p "$WORK/objects/$NAME"
+[ ! -f "$MASKS" ] || cp -rL "$DATA/objects/$NAME/masks" "$MASKS" "$WORK/objects/$NAME/" || exit 1
 
 if [ ! -x "$CONDA_HOME/bin/conda" ]; then
   curl -fsSL -o /tmp/miniforge.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
@@ -48,19 +53,26 @@ if [ ! -d "$CONDA_HOME/envs/robosnap-asset" ]; then
       bash scripts/install_auto_pipeline.sh -y --skip-lyra --skip-sim) \
       > "$WORK/install.log" 2>&1 || { tail -60 "$WORK/install.log"; exit 1; }
     tar -C "$CONDA_HOME/envs" -cf - robosnap-sam3 robosnap-asset | "$AWS" s3 cp --only-show-errors - "$ENV_CACHE" \
-      --expected-size 60000000000 || echo "env cache upload failed (the run goes on)"
+      --expected-size 60000000000 || { echo "env cache upload failed"; [ "${ENV_ONLY:-0}" != 1 ] || exit 1; }
   fi
 fi
 t_env_done=$(date +%s)
+if [ "${ENV_ONLY:-0}" = 1 ]; then
+  echo "envs ready after $((t_env_done - t_env)) s"
+  "$AWS" s3 ls --human-readable "$ENV_CACHE"
+  exit
+fi
 PY_SAM3=$CONDA_HOME/envs/robosnap-sam3/bin/python
 PY_ASSET=$CONDA_HOME/envs/robosnap-asset/bin/python
-(cd "$RS" && HF_TOKEN="$HF_TOKEN" "$PY_ASSET" scripts/download_auto_checkpoints.py --sam3 --sam3d) \
+WEIGHTS=(--sam3d)
+[ -f "$MASKS" ] || WEIGHTS+=(--sam3)
+(cd "$RS" && HF_TOKEN="$HF_TOKEN" "$PY_ASSET" scripts/download_auto_checkpoints.py "${WEIGHTS[@]}") \
   > "$WORK/checkpoints.log" 2>&1 || { tail -30 "$WORK/checkpoints.log"; rc=1; }
 
 nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu --format=csv,noheader,nounits -l 5 > "$WORK/gpu.csv" &
 smi=$!
 t_seg=$(date +%s)
-if [ "$rc" = 0 ]; then
+if [ "$rc" = 0 ] && [ ! -f "$MASKS" ]; then
   PYTHONPATH="$RS/third_party/sam3" "$PY_SAM3" real2sim/object_gen/segment.py "$WORK" "$NAME" --prompt "$PROMPT" \
     --checkpoint "$RS/checkpoints/sam3/sam3.pt" ${NEAR:+--near "$NEAR"} 2>&1 | tail -5 || rc=1
   [ -f "$WORK/objects/$NAME/masks.json" ] || rc=1
