@@ -43,6 +43,18 @@ def turn(path: np.ndarray, sections: int = 96):
     return V.reshape(-1, 3), F, uv.reshape(-1, 2)
 
 
+def white_balance(tex: np.ndarray, white: float, share: float = 0.02) -> tuple[np.ndarray, list[float]]:
+    """The sRGB texture with the room's light divided out: one gain per channel, in linear light, that takes the mean of
+    its brightest ``share`` of texels to the reflectance ``white``. Right only if something on the object is white."""
+    c = tex.astype(np.float64) / 255.0
+    linear = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    luminance = linear @ [0.2126, 0.7152, 0.0722]
+    gains = white / np.maximum(linear[luminance >= np.quantile(luminance, 1 - share)].mean(axis=0), 1e-6)
+    linear = np.clip(linear * gains, 0.0, 1.0)
+    out = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
+    return np.round(out * 255).astype(np.uint8), gains.round(3).tolist()
+
+
 def bake(data, views: list, sharpness: dict, K: np.ndarray, size, path: np.ndarray, info: dict, origin: np.ndarray,
          height: float, px: tuple[int, int] = (1024, 1024), best: int = 6) -> tuple[np.ndarray, float]:
     """The texture [rows, columns, 3] (RGB, row 0 at v = 1) and the share of texels a frame saw. origin is the base's

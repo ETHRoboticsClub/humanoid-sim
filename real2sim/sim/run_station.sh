@@ -35,9 +35,11 @@ if has render && [ $failed = 0 ]; then
   tail -1 "$OUT/picks/render.log"
 fi
 if has layers && [ $failed = 0 ]; then
-  python real2sim/sim/pick.py --scene "$OUT/station/station.json" --out "$OUT/layers" --layers \
-    > "$OUT/layers.log" 2>&1 || { echo "layers failed:"; tail -40 "$OUT/layers.log"; failed=1; }
-  tail -1 "$OUT/layers.log"
+  rm -rf "$OUT/layers"
+  for when in rest held; do
+    python real2sim/sim/pick.py --scene "$OUT/station/station.json" --out "$OUT/layers" --layers "$when" \
+      > "$OUT/layers_$when.log" 2>&1 || { echo "layers failed:"; tail -40 "$OUT/layers_$when.log"; failed=1; }
+  done
 fi
 if has summary; then
   python real2sim/sim/summarize.py "$OUT/picks" > "$OUT/summary.json" && cat "$OUT/summary.json" || failed=1

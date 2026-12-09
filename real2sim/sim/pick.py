@@ -3,7 +3,7 @@ driven, picks the station's prop off the table, lifts it and holds it, from a sa
 
     python real2sim/sim/pick.py --scene outputs/real2sim/station/station.json --out outputs/real2sim/pick/run_0
     python real2sim/sim/pick.py --scene ... --out ... --render    # with Kit: head cameras and two observers
-    python real2sim/sim/pick.py --scene ... --out ... --layers    # with Kit: what composite.py compares
+    python real2sim/sim/pick.py --scene ... --out ... --layers rest    # with Kit: what composite.py compares
 
 Physics is Isaac Lab on Newton, MJWarp at a 5 ms period (RK4, the profile's solver settings, a contact pool of 256),
 the robot on the fixed base the RTX sensor session uses (``SensorSession``: welded at the spawn point in its home
@@ -22,8 +22,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -244,7 +246,7 @@ def build(args, scene: dict):
     base_z = height + STANDING_CLEARANCE_M
     entities = {CONTACT_SENSOR: contact_sensor()}
     if args.render:
-        entities.update(observer_cameras(usd, base_z, depth=args.layers))
+        entities.update(observer_cameras(usd, base_z, depth=args.layers is not None))
     patch_sim_core(entities)
     if args.render:
         from humanoid_sim.sensors.session import SensorSession, SessionCfg
@@ -285,16 +287,16 @@ def main() -> None:
     p.add_argument("--scene", required=True, help="the station manifest (build_station.py)")
     p.add_argument("--out", required=True)
     p.add_argument("--render", action="store_true", help="Kit: render the head cameras and observers")
-    p.add_argument("--layers", action="store_true",
-                   help="with Kit: instead of the video, the observers' images before the reach and at the end of the "
-                        "hold, of everything, of the robot and prop, of the prop and of the splat alone (layers/*.npz)")
+    p.add_argument("--layers", choices=("rest", "held"), default=None,
+                   help="with Kit: instead of the video, the observers' images before the reach or at the end of the "
+                        "hold, of everything, of the splat, of the robot and prop and of the prop alone (layers/*.npz)")
     p.add_argument("--rig", default="g1-cameras-d435", help="the extra rig with the head cameras (rigs.EXTRAS)")
     p.add_argument("--fps", type=float, default=15.0, help="frames per second rendered with --render")
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--assets", default=str(REPO / "outputs" / "assets"))
     p.add_argument("--grip", default=None, help="JSON of Grip fields to override (pick_plan.py)")
     args = p.parse_args()
-    args.render |= args.layers
+    args.render |= args.layers is not None
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     scene = load_scene(Path(args.scene))
@@ -338,7 +340,7 @@ def main() -> None:
         for k in range(steps):
             if k % every == 0:
                 pick.control()
-            if args.layers and sim.t_ns == LAYERS_AT_NS:
+            if args.layers == "rest" and sim.t_ns == LAYERS_AT_NS:
                 save_layers(session, out, "rest", render_ns)
             if session is not None and not args.layers and sim.t_ns >= next_render:
                 save_frames(session, out, frames, render_ns)
@@ -348,9 +350,9 @@ def main() -> None:
             sim.step()
             physics_ms.append(1e3 * (time.perf_counter() - t))
         pick.control()  # the state at the end
-        if args.layers:
+        if args.layers == "held":
             save_layers(session, out, "held", render_ns)
-        elif session is not None:
+        elif args.layers is None and session is not None:
             save_frames(session, out, frames, render_ns, still=True)
             frames += 1
         result = pick.result()
@@ -374,6 +376,14 @@ def main() -> None:
         (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
         print(json.dumps({k: result[k] for k in ("success", "lift_m", "base_above_table_m", "contacts_end_n",
                                                  "prop_final_w", "prop_final_tilt_deg", "wall_s")}))
+    except Exception:
+        if kit is None:
+            raise
+        # Closing Kit ends the process with status 0 and takes the traceback with it.
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
     finally:
         if session is not None:
             session.close()
@@ -384,9 +394,10 @@ def main() -> None:
 
 
 def save_layers(session, out: Path, tag: str, dt_ns: int, renders: int = 12) -> None:
-    """The observers' views now, each rendered with parts of the stage hidden: ``full``, ``mesh`` (no splat: the robot
-    and the prop), ``prop`` (the prop alone) and ``splat`` (the splat alone); the depth to the image plane of the
-    middle two; the camera's matrix and its pose (OpenCV axes, world frame)."""
+    """The observers' views now, each rendered with parts of the stage hidden: ``full``, ``splat`` (the splat alone),
+    ``mesh`` (the robot and the prop) and ``prop`` (the prop alone); the depth to the image plane of the last two; the
+    camera's matrix and its pose (OpenCV axes, world frame). Once per process: Kit does not draw a splat again that was
+    hidden, so it is hidden last."""
     import isaaclab.sim as sim_utils
     from pxr import UsdGeom
 
@@ -395,14 +406,14 @@ def save_layers(session, out: Path, tag: str, dt_ns: int, renders: int = 12) -> 
 
     env = "/World/envs/env_0"
     stage = sim_utils.get_current_stage()
-    parts = {"splat": SPLAT_PRIM, "robot": f"{env}/Robot", "prop": f"{env}/Objects"}
+    parts = {"splat": SPLAT_PRIM, "robot": f"{env}/Robot", "prop": f"{env}/Objects/free_0000"}
     for path in parts.values():
         if not stage.GetPrimAtPath(path).IsValid():
             raise RuntimeError(f"no prim at {path}")
     sim = session.sim
     data = {name: {} for name in OBSERVERS}
-    for layer, shown in (("full", ("splat", "robot", "prop")), ("mesh", ("robot", "prop")), ("prop", ("prop",)),
-                         ("splat", ("splat",)), ("restored", ("splat", "robot", "prop"))):
+    for layer, shown in (("full", ("splat", "robot", "prop")), ("splat", ("splat",)), ("mesh", ("robot", "prop")),
+                         ("prop", ("prop",))):
         for part, path in parts.items():
             UsdGeom.Imageable(stage.GetPrimAtPath(path)).GetVisibilityAttr().Set(
                 UsdGeom.Tokens.inherited if part in shown else UsdGeom.Tokens.invisible)

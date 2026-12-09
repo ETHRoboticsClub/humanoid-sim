@@ -135,11 +135,12 @@ def main() -> int:
     whole = type(room)(**{k: np.concatenate([getattr(s, k) for s in pieces]) for k in
                           ("positions", "orientations_xyzw", "scales", "opacities", "sh")}, sh_degree=room.sh_degree)
     files = sorted(args.layers.glob("*.npz"))
+    if not files:
+        raise SystemExit(f"no views in {args.layers}")
     views = [dict(np.load(f)) for f in files]
     summary = {"gaussians": len(whole), "views": {}}
     for f, v, (rgb, depth) in zip(files, views, render_splat(whole, views)):
         report, composite, wrong = compare(v, rgb, depth, args.min_contrast, station.TABLE_TOP_M)
-        report["restored_psnr_db"] = round(psnr(v["rgb_restored"], v["rgb_full"]), 2)
         summary["views"][f.stem] = report
         Image.fromarray(np.vstack([np.hstack([v["rgb_full"], composite]), np.hstack([wrong, v["rgb_mesh"]])])).save(
             args.out / f"{f.stem}.png")

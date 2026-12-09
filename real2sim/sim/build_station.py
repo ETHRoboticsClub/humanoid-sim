@@ -63,8 +63,10 @@ def main() -> None:
     splat = None
     if not args.no_splat:
         splat = out / SPLAT_FILE
-        if not splat.exists():
+        cuts = splat.with_suffix(".parts-sha256")  # which cuts the file was written with
+        if not splat.exists() or not cuts.exists() or cuts.read_text() != sha256(files["splat_parts"]):
             report["splat"] = convert(hangar / "hangar_splat.ply", splat, half=True, parts=files["splat_parts"])
+            cuts.write_text(sha256(files["splat_parts"]))
     spawn = SpawnPoint(station.SPAWN_NAME, station.SPAWN_XY, station.SPAWN_YAW, station.SPAWN_POSE)
     pieces = StaticHulls.load(files["collision"])
     boxes_file = hangar / "hangar_proxy.npz"

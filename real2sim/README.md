@@ -82,6 +82,36 @@ merges a fitted collision file such as collision.py's.
 GH_TOKEN="$(gh auth token)" sky launch -y -d -c r2s-pick -i 10 --down --secret GH_TOKEN real2sim/sky/pick.sky.yaml
 ```
 
+## B and C on an object filmed by phone (2026-12-09)
+
+A patterned mug without a handle, filmed with a phone on a bedroom table with no board in view, put on the hangar table
+and picked by the G1. A proof of concept: the mug's height (95 mm), mass (0.3 kg), wall (4 mm), floor (6 mm) and friction
+(0.8) are assumed, not measured, and everything metric scales with that height.
+
+| Check | Result |
+|---|---|
+| Camera poses (`phone_sfm.py`, COLMAP) | 117 of 120 frames, 0.91 px reprojection, table plane 1.6 deg from level |
+| Masks (`segment_sam2.py`) | all 117 frames, median score 0.99; frames under 0.97 are left out of the fit (a few miss the base) |
+| Shape (`object_fit.py --turned`) | 14 held-out frames: IoU 0.978 mean, 0.953 min, outline 0.5 px off. With its base left free it lands 0.4 mm from the table plane. A plain cylinder reaches IoU 0.84 |
+| Texture | 76 % of it seen in the video; the cup's floor and underside are filled in from their surroundings. `--white 0.8` divides the room's warm light out; without it the mug is dark brown in the hangar |
+| Rest and tilt (MuJoCo) | stays put to 0.01 mm; tips at 25 deg, 29 deg from its geometry |
+| Pick (L40S, MJWarp, 5 ms) | 3 of 3, lifted 17.9 cm and held 2 s. The closing fingers tip the mug 11 deg, and it ends at 15 deg |
+
+The mug has its own grip, `--grip '{"height_m": 0.06, "pitch_rad": 0.25}'`, found in a MuJoCo copy of the pick. It held there
+with friction 0.3 to 1.0, at 0.3 and 0.45 kg, and with the mug up to 15 mm off.
+
+**Kit's picture against a depth composite** (`sim/composite.py`, two observers, before the reach and at the end of the
+hold). RoboSnap renders the splat on its own and lays the meshes over it by depth. Here Kit's single pass is the better of
+the two, and the one to use:
+
+- Kit shows the whole mug standing on the table, and the table in front of the robot's legs.
+- The composite sinks the mug into the table: it loses up to its lowest 6 cm from the front and 3 cm from behind. The
+  table's Gaussians are blurred in depth, and gsplat's expected depth comes out in front of the real surface.
+- The splat alone looks the same in both: 30.7 dB PSNR from behind, 22.7 dB from the front (26.2 dB after a gain and
+  offset per channel).
+- `summary.json`'s robot figures for the front view (80 % agreement) are too low. The robot is nearly the colour of the
+  floor there and the meshes are lit differently without the splat, so pixels of a plainly visible robot count as hidden.
+
 ## Capture for the shared benchmark
 
 One small area of the hangar with a table and one graspable object, about a minute, overlapping views of both.
@@ -104,8 +134,9 @@ settle it.
 
 ## Not done yet
 
-- B beyond the LiDAR fit: masks of the object in the images (to seed objects.py's box and to cut the object out of
-  the splat), a mesh or splat of the object itself, mass from a scale.
+- B for objects that are not round: SAM 3 masks and SAM 3D Objects meshes (`object_gen/`) are written but have not run.
+  Both models' weights are gated on Hugging Face, and the node's environment build was fixed but not run since.
+- Measured sizes and masses: the mug's are assumed. Objects cut out of the room's splat.
 - C on our own scene: the station and pick run on master's hangar splat; the 11-18 room (collision.py's room.usda,
   the splat's USD) is not assembled into a pick scene yet, and the USD was not opened in Kit.
 - A comparison of collision.py's pieces with the hangar collision on master (same hall, other frame).

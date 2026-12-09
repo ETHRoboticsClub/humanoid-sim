@@ -754,6 +754,9 @@ def turned_visual(args, K, size, frames, views, tf: TurnedFit, x):
     path, info = cup.profile(tf.radii(x), h, args.wall_mm / 1000, args.floor_mm / 1000)
     base = np.array([x[1], x[2], tf.support_z])
     tex, seen = cup.bake(args.data, views, {f["file"]: f["sharpness"] for f in frames}, K, size, path, info, base, h)
+    if args.white > 0:
+        tex, gains = cup.white_balance(tex, args.white)
+        print(f"white balance: gains {gains} in linear light")
     V, F, uv = cup.turn(path)
     material = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.fromarray(tex), metallicFactor=0.0,
                                                    roughnessFactor=0.5)
@@ -795,6 +798,9 @@ def main() -> int:
                          "exported when it fits the masks better than the SAM 3D meshes, or without any")
     ap.add_argument("--wall-mm", type=float, default=4.0, help="the turned cup's wall (an assumption: not measured)")
     ap.add_argument("--floor-mm", type=float, default=6.0, help="the turned cup's floor (an assumption)")
+    ap.add_argument("--white", type=float, default=0.0, metavar="REFLECTANCE",
+                    help="white-balance the turned cup's texture: its brightest 2 %% are something white of this "
+                         "reflectance (0.8 for glazed ceramic); 0 keeps the colours as filmed, room light and all")
     ap.add_argument("--physics", action="store_true", help="rest and tilt tests in MuJoCo (object_physics.py)")
     ap.add_argument("--coacd-threshold", type=float, default=0.05)
     args = ap.parse_args()

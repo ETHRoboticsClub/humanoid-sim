@@ -155,6 +155,16 @@ def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
     assert uv.min() >= 0 and uv.max() <= 1
 
 
+def test_white_balance_takes_the_rooms_light_out_of_a_texture():
+    from object_turned import white_balance
+
+    tex = np.full((20, 20, 3), (90, 60, 30), np.uint8)  # something darker, under the same warm light
+    tex[:2] = (200, 160, 120)  # the white glaze
+    out, gains = white_balance(tex, 0.8)
+    assert np.ptp(out[0, 0].astype(int)) <= 1 and abs(int(out[0, 0, 0]) - 231) <= 1  # grey, 0.8 in linear light
+    assert gains[0] < gains[1] < gains[2]
+
+
 def test_kits_picture_and_the_depth_composite_agree_where_the_splat_hides_the_mesh():
     """A mesh 1 m away, its lower quarter behind a splat 0.9 m away; Kit's picture right, then with the mesh drawn over."""
     sys.path.insert(0, str(Path(__file__).resolve().parent / "sim"))

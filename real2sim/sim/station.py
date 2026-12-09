@@ -131,12 +131,14 @@ def collision_pieces(hulls: Path | None = None) -> dict:
 
 def splat_parts(crane_parts: Path) -> dict:
     """``splat-usd --parts``: the crane's moving parts (``examples/hangar_crane_parts.json``) and what the station
-    drops: the clutter the scan caught on the table top (above 0.76 m) and an item hanging off its near edge."""
+    drops: the clutter the scan caught on the table top (above 0.76 m), an item hanging off its near edge and what is
+    left of the clutter in front of that edge (a red blur where the right forearm moves)."""
     parts = json.loads(Path(crane_parts).read_text())
     parts.setdefault("drop", [])
     parts["drop"] = list(parts["drop"]) + [
         table_box(0.76, 1.5),
         {"center": [-9.44, 5.86, 0.70], "half": [0.10, 0.10, 0.12], "yaw": TABLE_YAW},
+        {"center": [-9.46, 5.99, 0.86], "half": [0.12, 0.14, 0.10], "yaw": TABLE_YAW},
     ]
     return parts
 
