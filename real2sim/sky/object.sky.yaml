@@ -1,0 +1,52 @@
+# Real2Sim B1: SAM 3 masks and SAM 3D Objects meshes of one object, from a dataset of phone_ingest.py or ingest.py
+# on this Mac (its images, frames.json and meta.json), with RoboSnap's commit-pinned environments (object_gen/node.sh).
+# The dataset to send is copied into ~/Documents/ETHRC/results/real2sim-object/upload first.
+# SAM 3D needs about 32 GB of GPU memory: an L40S (48 GB, g6e.xlarge). The first node builds the environments (about an
+# hour) and caches them on S3; later nodes unpack them. From the repository root:
+#   sky launch -y -d -c r2s-object -i 10 --down --secret HF_TOKEN --env NAME=mug --env PROMPT="white mug" \
+#     --env COMMIT=$(git rev-parse --short HEAD) real2sim/sky/object.sky.yaml
+#   (with HF_TOKEN exported from an account that accepted SAM 3's and SAM 3D Objects' licences on Hugging Face)
+# Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-object/<RUN_ID>/objects/NAME/ (masks/, masks.json,
+# sam3d/); sync them into DATA/objects/NAME/ and run object_fit.py.
+name: real2sim-object
+workdir: .
+
+resources:
+  infra: aws
+  accelerators: L40S:1
+  cpus: 4+
+  memory: 32+
+  disk_size: 250
+
+file_mounts:
+  /data/object: ~/Documents/ETHRC/results/real2sim-object/upload
+
+secrets:
+  HF_TOKEN: null
+
+envs:
+  NAME: object
+  PROMPT: ""
+  VIEWS: "3"
+  NEAR: ""  # X,Y,Z: a world point on the object (default on a board: its centre, 5 cm up)
+  ROBOSNAP_COMMIT: 596792fe4cbab0b9ca062d103710c478144a0e6c
+  RUN_ID: ""
+  COMMIT: ""
+  HOLD_S: "0"  # after a success, hold the node this long (s) for a next job
+  HOLD_ON_FAIL_S: "1200"
+  ARTIFACTS: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/real2sim-object
+
+setup: |
+  set -euo pipefail
+  nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+  for i in 1 2 3 4 5; do  # a fresh node's unattended upgrades can hold the apt lock for a while
+    sudo apt-get update -q > /dev/null && sudo apt-get install -yq --no-install-recommends python3-venv git-lfs \
+      libgl1 > /dev/null && break
+    sleep 30
+  done
+  [ -x "$HOME/awsv/bin/aws" ] || { python3 -m venv "$HOME/awsv" && "$HOME/awsv/bin/pip" install -q awscli; }
+  ls /data/object/images | wc -l
+
+run: |
+  cd "$HOME/sky_workdir"
+  bash real2sim/object_gen/node.sh
