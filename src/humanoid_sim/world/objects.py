@@ -5,7 +5,8 @@ Two kinds of primitive body (``box``, ``capsule``, ``cylinder``) stand in the sc
 * :class:`MovingObject`: a kinematic body, driven along a caller-supplied :class:`ObjectPath` (waypoints with times,
   linear or cubic Hermite interpolation, one-shot or looping). The solver treats it as immovable: it pushes the
   robot and nothing pushes it back. People, a tug and a cart are such bodies.
-* :class:`FreeObject`: a dynamic rigid body with a mass and a friction, at a start pose. The robot pushes it.
+* :class:`FreeObject`: a dynamic rigid body with a mass and a friction, at a start pose. The robot pushes it. It can
+  also be a ``mesh``: a USD file with a textured mesh and convex collision pieces (``world/mesh_object.py``).
 
 Both collide with the robot and the ground, and are USD prims on the stage, so the RTX cameras and lidars see them
 where the physics has them. A scene without objects is the default.
@@ -48,6 +49,7 @@ import torch
 from humanoid_sim.timing.clock import NS_PER_S
 
 SHAPES = ("box", "capsule", "cylinder")
+MESH = "mesh"  # a free object's own shape, from a file (world/mesh_object.py)
 INTERPOLATIONS = ("linear", "spline")
 KINEMATIC_ENTITY = "moving_objects"  # the scene entity holding every moving object
 FREE_ENTITY = "free_objects"  # the scene entity holding every free object
@@ -154,7 +156,8 @@ class MovingObject:
 @dataclass(frozen=True)
 class FreeObject:
     """A dynamic rigid body of ``mass_kg`` with ``friction``, at ``position_m`` (its centre) turned by ``yaw_rad``
-    when an env resets."""
+    when an env resets. Shape ``mesh``: ``usd`` is its file (``world/mesh_object.py``) and ``size_m`` its full extents,
+    whose middle is the body's centre."""
 
     name: str
     shape: str
@@ -164,9 +167,14 @@ class FreeObject:
     position_m: tuple[float, float, float]
     yaw_rad: float = 0.0
     rgb: tuple[float, float, float] = DEFAULT_RGB
+    usd: str | None = None
 
     def __post_init__(self):
-        object.__setattr__(self, "size_m", _check_shape(self.name, self.shape, self.size_m))
+        if (self.shape == MESH) != (self.usd is not None):
+            raise ValueError(f"object {self.name!r}: shape {MESH!r} and a usd file go together, got shape "
+                             f"{self.shape!r} and usd {self.usd!r}")
+        shape = "box" if self.shape == MESH else self.shape  # a mesh's size is its full extents, as a box's
+        object.__setattr__(self, "size_m", _check_shape(self.name, shape, self.size_m))
         friction, rgb = _check_common(self.name, self.friction, self.rgb)
         object.__setattr__(self, "friction", friction)
         object.__setattr__(self, "rgb", rgb)
@@ -208,7 +216,8 @@ class WorldObjects:
              "free": [{"name": "crate", "shape": "box", "size": [0.4, 0.4, 0.4], "mass_kg": 6.0, "friction": 0.6,
                        "position_m": [1.2, 0, 0.2], "yaw_rad": 0}]}
 
-        ``rgb`` and ``yaw_rad`` are optional."""
+        ``rgb`` and ``yaw_rad`` are optional. A free object of shape ``mesh`` also has ``usd``, its file, relative to this
+        one."""
         path = Path(path)
         raw = path.read_bytes()
         data = json.loads(raw)
@@ -225,7 +234,12 @@ class WorldObjects:
                                    interpolation=p.get("interpolation", "linear"), loop=p.get("loop", False))))
         free = [FreeObject(name=f["name"], shape=f["shape"], size_m=f["size"], mass_kg=f["mass_kg"],
                            friction=f["friction"], position_m=f["position_m"], yaw_rad=f.get("yaw_rad", 0.0),
-                           rgb=f.get("rgb", DEFAULT_RGB)) for f in data.get("free", [])]
+                           rgb=f.get("rgb", DEFAULT_RGB),
+                           usd=str((path.parent / f["usd"]).resolve()) if "usd" in f else None)
+                for f in data.get("free", [])]
+        for o in free:
+            if o.usd is not None and not Path(o.usd).exists():
+                raise ValueError(f"{path}: object {o.name!r}: no file {o.usd}")
         return cls(tuple(moving), tuple(free), file=str(path), sha256=hashlib.sha256(raw).hexdigest())
 
     def describe(self) -> dict:
@@ -234,8 +248,8 @@ class WorldObjects:
                 "moving": [{"name": o.name, "shape": o.shape, "size_m": list(o.size_m), "friction": o.friction,
                             **o.path.describe()} for o in self.moving],
                 "free": [{"name": o.name, "shape": o.shape, "size_m": list(o.size_m), "mass_kg": o.mass_kg,
-                          "friction": o.friction, "position_m": list(o.position_m), "yaw_rad": o.yaw_rad}
-                         for o in self.free]}
+                          "friction": o.friction, "position_m": list(o.position_m), "yaw_rad": o.yaw_rad,
+                          **({} if o.usd is None else {"usd": o.usd})} for o in self.free]}
 
 
 # -- batched path evaluation -------------------------------------------------------------------------------------
@@ -330,6 +344,10 @@ def _spawn_cfg(obj: MovingObject | FreeObject):
     from isaaclab.sim.spawners.materials import RigidBodyMaterialBaseCfg
 
     kinematic = isinstance(obj, MovingObject)
+    if not kinematic and obj.usd is not None:
+        from humanoid_sim.world.mesh_object import mesh_object_cfg
+
+        return mesh_object_cfg(obj.usd, obj.mass_kg, obj.friction)
     common = dict(
         rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=kinematic),
         mass_props=sim_utils.MassCfg(mass=1.0 if kinematic else obj.mass_kg),

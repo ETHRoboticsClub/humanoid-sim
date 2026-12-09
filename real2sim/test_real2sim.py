@@ -1,7 +1,7 @@
 """Checks of the real2sim steps on synthetic data (no recording needed):
 
     uv run --no-project --python 3.12 --with pytest --with numpy --with scipy --with opencv-python-headless \
-        python -m pytest real2sim/test_real2sim.py -q
+        --with trimesh --with pillow --with usd-core python -m pytest real2sim/test_real2sim.py -q
 """
 
 from __future__ import annotations
@@ -94,3 +94,62 @@ def test_a_block_on_a_table_is_a_box_of_its_size():
     assert abs(sides[0] - 0.04) < 0.006 and abs(sides[1] - 0.10) < 0.006
     assert abs(fit["size_m"][2] - 0.04) < 0.006
     assert abs(fit["support_height_m"] - 0.705) < 0.003
+
+
+# -- a fitted object -----------------------------------------------------------------------------------------------
+
+CUP_RADII = np.array([0.025, 0.031, 0.036, 0.039, 0.041, 0.042, 0.0425, 0.043, 0.043])
+CUP_HEIGHT = 0.095
+
+
+def _cup_views(n=16):
+    """Silhouettes of a turned cup at (0.02, -0.01) on z = 0, from a ring of cameras at two heights."""
+    import object_fit as fit
+
+    model = fit.TurnedFit(0.0)
+    x = np.concatenate([[math.log(CUP_HEIGHT), 0.02, -0.01, 0.0], np.log(CUP_RADII)])
+    V = model.vertices(x)
+    K, wh = np.array([[560.0, 0, 319.5], [0, 560.0, 239.5], [0, 0, 1.0]]), (640, 480)
+    views = []
+    for i in range(n):
+        a, h = 2 * math.pi * i / n, (0.18, 0.4)[i % 2]
+        eye = np.array([0.35 * math.cos(a), 0.35 * math.sin(a), h])
+        z = np.array([0.0, 0.0, 0.04]) - eye
+        z /= np.linalg.norm(z)
+        right = np.cross(z, [0.0, 0.0, 1.0])
+        right /= np.linalg.norm(right)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = np.column_stack([right, np.cross(z, right), z]), eye
+        frame = {"file": f"{i}.jpg", "split": "train", "T_world_camera": T.tolist()}
+        blank = fit.View(frame, np.ones((wh[1], wh[0]), bool), K, wh)
+        views.append(fit.View(frame, blank.rasterize(V, model.F), K, wh))
+    return views
+
+
+def test_a_turned_cup_is_recovered_from_its_silhouettes():
+    import object_fit as fit
+
+    views = _cup_views()
+    hull = fit.carve(views, {"center": [0, 0, 0.1], "half": [0.12, 0.12, 0.1]}, 0.0, 0.003, 0.95, 5)
+    model, x, _, _ = fit.fit_turned(hull["surface"], 0.0, views)
+    assert abs(model.height(x) - CUP_HEIGHT) < 0.001
+    assert np.abs(x[1:3] - [0.02, -0.01]).max() < 0.0007
+    assert np.abs(model.radii(x) - CUP_RADII).max() < 0.0015
+    # With its base free the fit finds the table where it is.
+    _, free, _, _ = fit.fit_turned(hull["surface"], 0.0, views, free_base=True)
+    assert abs(free[3]) < 0.001
+
+
+def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
+    import object_turned as cup
+    import trimesh
+
+    path, _ = cup.profile(CUP_RADII, CUP_HEIGHT, wall=0.004, floor=0.006)
+    V, F, uv = cup.turn(path)
+    tm = trimesh.Trimesh(V, F)
+    tm.merge_vertices()
+    assert tm.is_watertight and tm.is_winding_consistent and tm.volume > 0
+    solid = np.trapezoid(math.pi * np.interp(np.linspace(0, 1, 500), np.linspace(0, 1, 9), CUP_RADII) ** 2,
+                         np.linspace(0, CUP_HEIGHT, 500))
+    assert 0.2 * solid < tm.volume < 0.35 * solid  # about 4 mm of a 40 mm radius, and the floor
+    assert uv.min() >= 0 and uv.max() <= 1

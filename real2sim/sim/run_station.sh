@@ -3,7 +3,8 @@
 # driven hands, the saved scene (build_station.py), N picks each in a fresh process from the saved scene (the reopen
 # test), one rendered pick (head cameras, observers), and the summary.
 #   HANGAR=/data/hangar N=5 OUT=outputs/real2sim bash real2sim/sim/run_station.sh
-# STAGES picks a subset: "asset station picks render summary" (default: all).
+# STAGES picks a subset: "asset station picks render summary" (default: all). OBJECT (a prop.json, object_usd.py) and
+# GRIP (JSON of Grip's fields) put a fitted object on the table instead of the can.
 set -uo pipefail
 HANGAR=${HANGAR:-/data/hangar}
 OUT=${OUT:-outputs/real2sim}
@@ -16,7 +17,8 @@ if has asset; then
   humanoid-sim --robot g1_29dof_with_hand_rev_1_0 build-asset | tail -1 || exit 1
 fi
 if has station; then
-  python real2sim/sim/build_station.py --hangar "$HANGAR" --out "$OUT/station" > "$OUT/station.log" 2>&1 \
+  python real2sim/sim/build_station.py --hangar "$HANGAR" --out "$OUT/station" ${OBJECT:+--object "$OBJECT"} \
+    ${GRIP:+--grip "$GRIP"} > "$OUT/station.log" 2>&1 \
     || { echo "build_station failed:"; tail -30 "$OUT/station.log"; exit 1; }
   tail -40 "$OUT/station.log"
 fi

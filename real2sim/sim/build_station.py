@@ -43,6 +43,9 @@ def main() -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--hulls", default=None, help="the scan's convex pieces (default: a *hulls*.npz in --hangar)")
     p.add_argument("--no-splat", action="store_true", help="a room without the splat (physics only)")
+    p.add_argument("--object", default=None, metavar="PROP.json",
+                   help="a fitted object (object_usd.py) as the prop, instead of the can")
+    p.add_argument("--grip", default=None, help="JSON of pick_plan.py's Grip fields for this prop, kept in the manifest")
     args = p.parse_args()
 
     from humanoid_sim.world.boxes import StaticBoxes
@@ -53,7 +56,8 @@ def main() -> None:
     hangar, out = Path(args.hangar), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     hulls = Path(args.hulls) if args.hulls else next(iter(sorted(hangar.glob("*hulls*.npz"))), None)
-    files = station.write_files(out, crane_parts=REPO / "examples" / "hangar_crane_parts.json", hulls=hulls)
+    prop = station.PROP if args.object is None else station.Prop.from_file(Path(args.object))
+    files = station.write_files(out, crane_parts=REPO / "examples" / "hangar_crane_parts.json", hulls=hulls, prop=prop)
     report = {"station": files, "hulls_source": None if hulls is None else str(hulls)}
 
     splat = None
@@ -83,9 +87,10 @@ def main() -> None:
     manifest = {
         "schema": "real2sim-station/v1",
         "room": room_path.name, "spawn": station.SPAWN_NAME, "objects": objects.name,
-        "prop": files["prop"], "table_top_m": station.TABLE_TOP_M, "table": files["table"],
+        "prop": files["prop"], "grip": json.loads(args.grip) if args.grip else {}, "table_top_m": station.TABLE_TOP_M, "table": files["table"],
         "sha256": {"room": sha256(room_path), "objects": sha256(objects),
-                   **({"splat": sha256(splat)} if splat is not None else {})},
+                   **({"splat": sha256(splat)} if splat is not None else {}),
+                   **({} if prop.usd is None else {"prop": sha256(out / Path(prop.usd).name)})},
         "room_description": room.describe(),
     }
     (out / "station.json").write_text(json.dumps(manifest, indent=1) + "\n")

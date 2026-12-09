@@ -4,6 +4,8 @@
 # pick, the summary), then real2sim/sky/post.sh on the host (videos, and everything to S3).
 #   sky launch -y -d -c r2s-pick -i 10 --down --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
 #   sky exec r2s-pick -d --env STAGES="picks summary" --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
+# A fitted object instead of the can: OBJECT, a folder with object_usd.py's files (s3://..., or a path on the node that
+# a file mount puts there), and GRIP, pick_plan.py's Grip fields for it, as JSON.
 # RTX needs RT cores (L4, L40S); Kit wants 32 GB of host memory. Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/
 # real2sim-pick/<RUN_ID>/ (post.sh prints presigned links to the videos and stills).
 name: real2sim-pick
@@ -27,6 +29,8 @@ envs:
   N: "5"
   STAGES: "asset station picks render summary"
   RUN_ID: ""
+  OBJECT: ""
+  GRIP: ""
   # On a failure the job waits this long (s) before it ends, so a fixed job can be queued with sky exec and this one
   # cancelled without the cluster going idle and down (and the images built again).
   HOLD_ON_FAIL_S: "1200"
@@ -58,9 +62,16 @@ run: |
   git -C "$HOME/humanoid-urdf" checkout -q "$URDF_PIN"
   mkdir -p outputs "$HOME/cache/kit" "$HOME/cache/warp" "$HOME/cache/nvidia" "$HOME/cache/nv" "$HOME/cache/hsim" \
     "$HOME/outputs" third_party/humanoid-urdf
+  rm -rf "$HOME/object" && mkdir -p "$HOME/object"
+  case "$OBJECT" in
+    "") ;;
+    s3://*) "$HOME/awsv/bin/aws" s3 sync --only-show-errors "$OBJECT" "$HOME/object" || exit 1 ;;
+    *) cp -r "$OBJECT/." "$HOME/object/" || exit 1 ;;
+  esac
   # Outputs live on the host's home, so a new job (a re-synced workdir) keeps the station and the asset.
   sudo docker run --rm --gpus all --network host --ipc host \
     -e NVIDIA_DRIVER_CAPABILITIES=all -e N="$N" -e STAGES="$STAGES" -e OUT=outputs/real2sim -e HANGAR=/data/hangar \
+    -e OBJECT="${OBJECT:+/data/object/prop.json}" -e GRIP="$GRIP" -v "$HOME/object":/data/object:ro \
     -v "$PWD":/workspace/humanoid-sim -v "$HOME/humanoid-urdf":/workspace/humanoid-sim/third_party/humanoid-urdf:ro \
     -v "$HOME/outputs":/workspace/humanoid-sim/outputs -v /data/hangar:/data/hangar:ro \
     -v "$HOME/cache/kit":/opt/isaaclab-venv/lib/python3.12/site-packages/isaacsim/kit/cache -v "$HOME/cache/warp":/cache/warp \

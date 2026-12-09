@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -38,7 +39,8 @@ SPAWN_POSE = "home"
 @dataclass(frozen=True)
 class Prop:
     """The prop: a can-sized cylinder (radius, height in m), standing on the table at ``xy_m`` in the world frame (the
-    spawn point at the origin, x ahead of the robot)."""
+    spawn point at the origin, x ahead of the robot). With ``usd``, a fitted object's file (``object_usd.py``) with full
+    extents ``size_m``; the radius is then half its wider side."""
 
     name: str = "can"
     radius_m: float = 0.03
@@ -48,6 +50,16 @@ class Prop:
     xy_m: tuple[float, float] = (0.42, -0.12)
     drop_m: float = 0.001  # starts this far above the table and settles
     rgb: tuple[float, float, float] = (0.85, 0.12, 0.10)
+    usd: str | None = None
+    size_m: tuple[float, float, float] | None = None
+
+    @classmethod
+    def from_file(cls, path: Path) -> Prop:
+        """The object of a ``prop.json`` (``object_usd.py``), its USD file next to it."""
+        p = json.loads(Path(path).read_text())
+        size = tuple(float(v) for v in p["size_m"])
+        return cls(name=p["name"], radius_m=max(size[:2]) / 2, height_m=size[2], mass_kg=p["mass_kg"],
+                   friction=p["friction"], usd=str(Path(path).parent / p["usd"]), size_m=size)
 
     @property
     def start_m(self) -> tuple[float, float, float]:
@@ -56,8 +68,10 @@ class Prop:
 
     def free_object(self) -> dict:
         """Its entry in an objects file (``world/objects.py``, ``WorldObjects.load``)."""
-        return {"name": self.name, "shape": "cylinder", "size": [self.radius_m, self.height_m], "mass_kg": self.mass_kg,
-                "friction": self.friction, "position_m": list(self.start_m), "yaw_rad": 0.0, "rgb": list(self.rgb)}
+        shape = ({"shape": "cylinder", "size": [self.radius_m, self.height_m]} if self.usd is None else
+                 {"shape": "mesh", "size": list(self.size_m), "usd": Path(self.usd).name})
+        return {"name": self.name, **shape, "mass_kg": self.mass_kg, "friction": self.friction,
+                "position_m": list(self.start_m), "yaw_rad": 0.0, "rgb": list(self.rgb)}
 
 
 PROP = Prop()
@@ -132,6 +146,9 @@ def write_files(out: Path, *, crane_parts: Path, hulls: Path | None = None, prop
     out.mkdir(parents=True, exist_ok=True)
     pieces = collision_pieces(hulls)
     np.savez(out / "station_collision.npz", points=pieces["points"], counts=pieces["counts"], rgb=pieces["rgb"])
+    if prop.usd is not None:  # the object's files, next to the objects file that names them
+        for f in sorted(Path(prop.usd).parent.glob(f"{Path(prop.usd).stem}*")):
+            shutil.copyfile(f, out / f.name)
     (out / "station_objects.json").write_text(json.dumps({"free": [prop.free_object()]}, indent=1) + "\n")
     (out / "station_splat_parts.json").write_text(json.dumps(splat_parts(crane_parts), indent=1) + "\n")
     return {"collision": str(out / "station_collision.npz"), "pieces": int(len(pieces["counts"])),

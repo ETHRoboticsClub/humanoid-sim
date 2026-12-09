@@ -317,7 +317,7 @@ def main() -> None:
         centre_w = prop.free_position_m[0, 0].double().cpu().numpy()
         height = float(scene["prop"]["height_m"])
         base_pelvis = R_pelvis.T @ (centre_w - np.array([0, 0, height / 2]) - root[:3])
-        grip = Grip(**json.loads(args.grip)) if args.grip else Grip()
+        grip = Grip(**{**scene.get("grip", {}), **(json.loads(args.grip) if args.grip else {})})
         timing = PickTiming()
         plan = plan_pick(Urdf(sim.desc.urdf_path), home_d, tuple(base_pelvis), grip=grip, timing=timing,
                          control_dt_s=CONTROL_NS / 1e9)

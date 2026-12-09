@@ -38,7 +38,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-
 import objects as lidar_objects
 
 SIGNED_PERMUTATIONS = [P for P in (np.array(np.eye(3)[list(p)]) * np.array(s)[:, None]
@@ -170,12 +169,18 @@ class View:
         return out.astype(bool)
 
 
-def load_views(data: Path, name: str, frames: list, K: np.ndarray, size, side: int) -> list[View]:
+def load_views(data: Path, name: str, frames: list, K: np.ndarray, size, side: int,
+               min_score: float = 0.0) -> list[View]:
+    """The frames with a mask that the segmenter scored at least min_score (masks.json)."""
     Ks, wh = scaled_camera(K, size, side)
+    scores = {}
+    if min_score > 0:
+        listed = json.loads((data / "objects" / name / "masks.json").read_text())["frames"]
+        scores = {e["file"]: e.get("score", 0.0) for e in listed}
     views = []
     for f in frames:
         m = load_mask(mask_path(data, name, f), wh)
-        if m is not None:
+        if m is not None and scores.get(f["file"], 1.0) >= min_score:
             views.append(View(f, m, Ks, wh))
     return views
 
@@ -356,6 +361,77 @@ class PrimitiveFit:
         return np.asarray(self.unit.faces, np.int64)
 
 
+class TurnedFit:
+    """A solid of revolution standing on the support: x = [log height, cx, cy, base offset, log radius at LEVELS
+    heights, evenly spaced from the base to the rim]. For cups, bottles, cans and bowls (no handle)."""
+
+    LEVELS = 9
+    SECTIONS = 64
+
+    def __init__(self, support_z: float, free_base: bool = False, smooth: float = 6.0, n_samples: int = 4000):
+        import trimesh
+
+        self.support_z, self.free_base, self.smooth = support_z, free_base, smooth
+        k, m = self.LEVELS, self.SECTIONS
+        a = np.arange(m) * 2 * math.pi / m
+        # Unit vertices as (level, radius factor, angle): the rings, then the two caps' centres.
+        self.level = np.concatenate([np.repeat(np.arange(k, dtype=float), m), [0.0, k - 1.0]])
+        self.factor = np.concatenate([np.ones(k * m), [0.0, 0.0]])
+        self.angle = np.concatenate([np.tile(a, k), [0.0, 0.0]])
+        F = []
+        for i in range(k - 1):
+            for j in range(m):
+                p, q = i * m + j, i * m + (j + 1) % m
+                F += [(p, q, q + m), (p, q + m, p + m)]
+        for j in range(m):
+            F += [(k * m, (j + 1) % m, j), (k * m + 1, (k - 1) * m + j, (k - 1) * m + (j + 1) % m)]
+        self.F = np.array(F, np.int64)
+        start = np.concatenate([np.zeros(4), np.zeros(k)])
+        self.topo = Topology(trimesh.Trimesh(self._place(start, self.level, self.factor, self.angle), self.F,
+                                             process=False))
+        rng = np.random.default_rng(0)
+        n_cap = n_samples // 10
+        self.s_level = np.concatenate([rng.uniform(0, k - 1, n_samples - 2 * n_cap), np.zeros(n_cap),
+                                       np.full(n_cap, k - 1.0)])
+        self.s_factor = np.concatenate([np.ones(n_samples - 2 * n_cap), np.sqrt(rng.uniform(0, 1, 2 * n_cap))])
+        self.s_angle = rng.uniform(0, 2 * math.pi, n_samples)
+
+    def height(self, x) -> float:
+        return math.exp(x[0])
+
+    def radii(self, x) -> np.ndarray:
+        return np.exp(np.asarray(x[4:4 + self.LEVELS], float))
+
+    def _place(self, x, level, factor, angle):
+        r = np.interp(level, np.arange(self.LEVELS), self.radii(x)) * factor
+        base = self.support_z + (x[3] if self.free_base else 0.0)
+        return np.stack([x[1] + r * np.cos(angle), x[2] + r * np.sin(angle),
+                         base + level / (self.LEVELS - 1) * self.height(x)], axis=1)
+
+    def samples(self, x):
+        return self._place(x, self.s_level, self.s_factor, self.s_angle)
+
+    def vertices(self, x):
+        return self._place(x, self.level, self.factor, self.angle)
+
+    def prior(self, x) -> np.ndarray:
+        """Keeps neighbouring radii on a smooth profile (second differences of the log radii), and an unused base
+        offset at 0."""
+        return np.concatenate([self.smooth * np.diff(x[4:4 + self.LEVELS], 2), [0.0 if self.free_base else x[3]]])
+
+
+def fit_turned(surf: np.ndarray, support_z: float, views, free_base: bool = False):
+    """A solid of revolution from the hull's circle, refined against the masks."""
+    top = surf[:, 2].max()
+    side = surf[(surf[:, 2] > support_z + 0.1 * (top - support_z)) & (surf[:, 2] < support_z + 0.9 * (top - support_z))]
+    cc, radius, _ = lidar_objects.fit_circle(side[:, :2])
+    model = TurnedFit(support_z, free_base)
+    x0 = np.concatenate([[math.log(0.9 * (top - support_z)), cc[0], cc[1], 0.0],
+                         np.full(TurnedFit.LEVELS, math.log(radius))])
+    x, cost, nfev = refine(model, x0, views, None, None)
+    return model, x, cost, nfev
+
+
 def residuals(model, x, views: list[View], support_z: float | None, Q: np.ndarray | None,
               delta_px: float = 3.0, delta_mm: float = 3.0) -> np.ndarray:
     """Every view's two silhouette terms (each a mean over its points), the support and the observed points."""
@@ -378,6 +454,8 @@ def residuals(model, x, views: list[View], support_z: float | None, Q: np.ndarra
     if Q is not None and len(Q):
         d, _ = cKDTree(P).query(Q)
         out.append(robust(d * 1000.0, delta_mm) * math.sqrt(0.5 * len(views) / len(Q)))
+    if hasattr(model, "prior"):
+        out.append(model.prior(x) * math.sqrt(len(views)))
     return np.concatenate(out)
 
 
@@ -517,10 +595,11 @@ def dimension_errors(dims: dict, measured_mm) -> dict | None:
 
 
 def overlay(data: Path, views: list[View], fits: dict, out: Path, k: int = 6):
-    """Held-out frames with each fit's projected outline (mesh green, simple shape orange, mask outline white)."""
+    """Held-out frames with each fit's projected outline (mesh green, simple shape orange, turned profile blue, mask
+    outline white)."""
     import cv2
 
-    colours = {"mesh": (60, 220, 60), "simple": (0, 140, 255)}
+    colours = {"mesh": (60, 220, 60), "simple": (0, 140, 255), "turned": (255, 200, 0)}
     tiles = []
     for v in spread(views, k):
         img = cv2.imread(str(data / v.file))
@@ -600,7 +679,10 @@ def seed_box(args, data: Path, on_board: bool) -> dict:
         meta = json.loads((data / "meta.json").read_text())
         sq, (nx, ny) = meta["board"]["square_m"], meta["board"]["squares"]
         return {"center": [0.0, 0.0, 0.2], "half": [nx * sq / 2 + 0.1, ny * sq / 2 + 0.1, 0.2]}
-    raise SystemExit("--box is needed outside a board capture")
+    box = json.loads((data / "meta.json").read_text()).get("seed_box")  # phone_sfm.py's
+    if box is None:
+        raise SystemExit("--box is needed for a dataset of ingest.py")
+    return box
 
 
 def find_support(args, data: Path, box: dict, on_board: bool) -> float:
@@ -650,6 +732,40 @@ def fit_meshes(glbs: list, surf: np.ndarray, views, support_z: float, Q) -> list
     return out
 
 
+def turned_hull(tf: TurnedFit, x, sections: int = 12, levels: int = 5) -> np.ndarray:
+    """The turned profile's points to collide with: few enough (60) that no solver thins them out, the rings'
+    polygons as wide as the circles on average."""
+    z = np.concatenate([[0.0], np.linspace(0.12, 1.0, levels - 1)]) * (tf.LEVELS - 1)
+    a = np.arange(sections) * 2 * math.pi / sections
+    out = tf._place(x, np.repeat(z, sections), np.ones(levels * sections), np.tile(a, levels))
+    axis = np.array([x[1], x[2]])
+    grow = 2 / (1 + math.cos(math.pi / sections))
+    out[:, :2] = axis + grow * (out[:, :2] - axis)
+    return out
+
+
+def turned_visual(args, K, size, frames, views, tf: TurnedFit, x):
+    """The hollow, textured cup in the world (a closed trimesh), and the share of its texture the frames saw."""
+    import object_turned as cup
+    import trimesh
+    from PIL import Image
+
+    h = tf.height(x)
+    path, info = cup.profile(tf.radii(x), h, args.wall_mm / 1000, args.floor_mm / 1000)
+    base = np.array([x[1], x[2], tf.support_z])
+    tex, seen = cup.bake(args.data, views, {f["file"]: f["sharpness"] for f in frames}, K, size, path, info, base, h)
+    V, F, uv = cup.turn(path)
+    material = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.fromarray(tex), metallicFactor=0.0,
+                                                   roughnessFactor=0.5)
+    tm = trimesh.Trimesh(V + base, F, process=False, visual=trimesh.visual.TextureVisuals(uv=uv, material=material))
+    return tm, seen
+
+
+def scale_source(data: Path) -> str:
+    meta = json.loads((data / "meta.json").read_text())
+    return meta["scale"]["source"] if "scale" in meta else "the dataset's poses"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("data", type=Path)
@@ -659,6 +775,7 @@ def main() -> int:
                          "0.1 m around it, up to 0.4 m")
     ap.add_argument("--support-z", type=float, default=None,
                     help="the surface's height (m); default 0 on a board, else the LiDAR's surface in the box")
+    ap.add_argument("--min-mask-score", type=float, default=0.0, help="leave out masks the segmenter scored lower")
     ap.add_argument("--voxel", type=float, default=0.002)
     ap.add_argument("--keep-frac", type=float, default=0.9)
     ap.add_argument("--min-views", type=int, default=5)
@@ -669,9 +786,15 @@ def main() -> int:
     ap.add_argument("--measured", default=None, metavar="H,L,W",
                     help="the ruler's dimensions (mm): height, longest extent across the top view, narrowest width")
     ap.add_argument("--mass", type=float, default=None, help="measured mass (kg); else --density times the volume")
+    ap.add_argument("--mass-assumed", action="store_true", help="--mass is a guess, not a measurement (recorded)")
     ap.add_argument("--density", type=float, default=500.0)
     ap.add_argument("--friction", type=float, default=0.8)
     ap.add_argument("--grow", type=float, default=0.03, help="the removal box's margin (m)")
+    ap.add_argument("--turned", action="store_true",
+                    help="also fit a turned profile (a round object without a handle), textured from the frames; it is "
+                         "exported when it fits the masks better than the SAM 3D meshes, or without any")
+    ap.add_argument("--wall-mm", type=float, default=4.0, help="the turned cup's wall (an assumption: not measured)")
+    ap.add_argument("--floor-mm", type=float, default=6.0, help="the turned cup's floor (an assumption)")
     ap.add_argument("--physics", action="store_true", help="rest and tilt tests in MuJoCo (object_physics.py)")
     ap.add_argument("--coacd-threshold", type=float, default=0.05)
     args = ap.parse_args()
@@ -680,7 +803,7 @@ def main() -> int:
     import object_physics as phys
 
     K, size, frames, world = load_frames(args.data)
-    views = load_views(args.data, args.name, frames, K, size, args.fit_side)
+    views = load_views(args.data, args.name, frames, K, size, args.fit_side, args.min_mask_score)
     train = [v for v in views if v.split == "train"]
     test = [v for v in views if v.split == "test"]
     if len(train) < 6:
@@ -744,30 +867,67 @@ def main() -> int:
         world_mesh.apply_transform(M)
         shapes["mesh"] = world_mesh
         fits_for_overlay["mesh"] = (c["model"].vertices(c["x"]), c["mesh"].F)
+    turned = None
+    if args.turned:
+        tf, xt, cost_t, nfev_t = fit_turned(hull["surface"], support_z, fit_views)
+        free, xf, _, _ = fit_turned(hull["surface"], support_z, fit_views, free_base=True)
+        Vt = tf.vertices(xt)
+        report["turned"] = {"height_m": round(tf.height(xt), 4), "radii_m": tf.radii(xt).round(4).tolist(),
+                            "train_cost": round(cost_t, 3), "nfev": nfev_t,
+                            # The base when the fit may move it: how far the masks put it from the support.
+                            "base_off_support_mm": round(float(xf[3]) * 1000, 2),
+                            "train": silhouette_scores(fit_views, Vt, tf.F), "test": silhouette_scores(test, Vt, tf.F),
+                            "dimensions": upright_dimensions(Vt, support_z)}
+        report["turned"]["dimension_errors"] = dimension_errors(report["turned"]["dimensions"], measured)
+        fits_for_overlay["turned"] = (Vt, tf.F)
+        if chosen is None or cost_t < chosen[0]["cost"]:
+            turned = (tf, xt)
     overlay(args.data, test or fit_views, fits_for_overlay, out / "heldout.jpg")
+    if turned is not None:
+        import trimesh
+
+        shapes.pop("mesh", None)
+        shapes["turned"] = trimesh.Trimesh(turned[0].vertices(turned[1]), turned[0].F)
 
     report["physics"] = {}
     for key, tm_world in shapes.items():
         volume = phys.solid_volume(tm_world)
         mass = args.mass if args.mass is not None else args.density * volume
         com = phys.centre_of_mass(tm_world)
+        if key == "turned":
+            # The hollow cup's mass properties and, to collide, the profile's convex hull at a few levels: a solid cup,
+            # so nothing goes inside it.
+            visual, texture_seen = turned_visual(args, K, size, frames, train, *turned)
+            com = np.asarray(visual.center_mass, float)
         pieces = ([np.asarray(tm_world.vertices, float) - com] if key == "simple"
+                  else [turned_hull(*turned) - com] if key == "turned"
                   else phys.convex_pieces(tm_world, args.coacd_threshold, com))
         entry = {"volume_m3": round(volume, 7), "mass_kg": round(mass, 4),
-                 "mass_source": "measured" if args.mass is not None else f"density {args.density}",
+                 "mass_source": (f"density {args.density}" if args.mass is None
+                                 else "assumed" if args.mass_assumed else "measured"),
                  "pieces": len(pieces), "com_m": [round(float(v), 4) for v in com]}
         if args.physics:
             entry.update(phys.tests(pieces, com, mass, args.friction, support_z))
         report["physics"][key] = entry
-        if key == "mesh":
-            write_pieces(pieces, out / "collision.npz")
-            export_mesh(c["scene"], M, com, out / "mesh.glb")
-            dims = report["mesh"]["dimensions"]
+        if key in ("mesh", "turned"):
+            lo, hi = np.asarray(tm_world.bounds, float)
+            origin = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (support_z + hi[2]) / 2])
+            write_pieces([p + com - origin for p in pieces], out / "collision.npz")
+            if key == "mesh":
+                export_mesh(c["scene"], M, origin, out / "mesh.glb")
+                solid, source = tm_world if tm_world.is_volume else tm_world.convex_hull, c["glb"].name
+            else:
+                solid, source = visual, f"turned profile, {args.wall_mm:g} mm wall (assumed)"
+                entry["texture_seen"] = round(texture_seen, 3)
+                visual.apply_translation(-origin)
+                visual.export(str(out / "mesh.glb"))
             obj = {"name": args.name, "shape": "mesh", "visual": "mesh.glb", "collision": "collision.npz",
-                   "mass_kg": round(mass, 4), "friction": args.friction,
-                   "position_m": [round(float(v), 5) for v in com], "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
-                   "bounds_m": [dims["footprint_m"][0], dims["footprint_m"][1], dims["height_m"]],
-                   "support_z_m": round(support_z, 4), "source": c["glb"].name}
+                   "size_m": [round(float(v), 5) for v in (hi[0] - lo[0], hi[1] - lo[1], hi[2] - support_z)],
+                   "mass_kg": round(mass, 4), "mass_source": entry["mass_source"], "friction": args.friction,
+                   # The body's frame: the world's axes, the origin at the middle of its bounds (mid-height).
+                   "position_m": origin.round(5).tolist(), "com_m": (com - origin).round(5).tolist(),
+                   "inertia_per_kg_m2": (np.asarray(solid.moment_inertia) / solid.volume).round(9).tolist(),
+                   "support_z_m": round(support_z, 4), "scale_source": scale_source(args.data), "source": source}
             (out / "object.json").write_text(json.dumps(obj, indent=1))
 
     # The simple shape and the removal box, as objects.py writes them.
