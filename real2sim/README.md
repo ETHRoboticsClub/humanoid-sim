@@ -17,12 +17,14 @@ torso), so cameras, LiDAR map, collision and objects share that frame without an
 | A3 static map | `lidar_map.py` | laptop CPU (1 min) | the sweeps | static and moved returns (free-space carving), floor flatness, surface heights |
 | A4 collision | `collision.py` | laptop CPU | the static map | convex pieces (world/hulls.py .npz) via the #154 fitter, a room USD with a spawn point |
 | A5 splat | `splat/`, `sky/splat.sky.yaml` | GPU node (L4, 30 min) | the dataset | a 3DGS PLY (gsplat 1.5.3) trained with the GLIM poses fixed and the LiDAR as depth, scored on held-out frames, as USD (details: `splat/README.md`) |
+| A without the robot | `phone_ingest.py --frames-only`, `phone_sfm.py poses`, `phone_room.py`, `sky/room.sky.yaml` | laptop CPU, then a GPU node (L40S, 30 min) | a phone video around a table, the table's length | the room in metres (table, wall, what stands there as convex pieces), the object's masks, the splat with the object left out |
 | B1 object capture | `phone_ingest.py` (with the printed board of `board.py`), or `phone_ingest.py --frames-only` and `phone_sfm.py` (any video, the scale from one known dimension) | laptop CPU | a phone video around the object | a dataset in A1's format |
 | B2 masks | `object_gen/segment.py` (SAM 3, GPU node), or `object_gen/segment_sam2.py` (SAM 2.1, laptop) | see left | the dataset | the object's mask in every frame |
 | B3 shape | `object_gen/generate.py` (SAM 3D Objects, GPU node), or `object_fit.py --turned` for a round object | see left | frames and masks | a mesh; from SAM 3D without a size |
 | B4 fit | `object_fit.py`, `object_physics.py`, `object_turned.py` | laptop CPU (40 s; about 4 min more per SAM 3D mesh) | dataset, masks, meshes | the object at scale, textured, with a convex collider, mass properties, held-out checks, rest and tilt tests |
 | B5 export | `object_usd.py` | laptop CPU | the fit | the file humanoid-sim spawns (`world/mesh_object.py`) and `prop.json` for the station |
 | C station + pick | `sim/`, `sky/pick.sky.yaml` | GPU node (Kit image) | the hangar splat + a prop | a saved station scene, a scripted Dex3 pick, renders |
+| C in a filmed room | `sim/room_station.py` (`sky/pick.sky.yaml` with ROOM) | GPU node (Kit image) | the filmed room, its splat, the fitted object | the same scene and pick, in the room of the video |
 | C composite check | `sim/composite.py` | GPU node | the station's views, the splat's PLY | how Kit's picture compares with a splat render and the meshes put together by depth |
 
 Trajectories ingest.py takes (GLIM is the SLAM we use):
@@ -132,6 +134,41 @@ the two, and the one to use:
 - `summary.json`'s robot figures for the front view (80 % agreement) are too low. The robot is nearly the colour of the
   floor there and the meshes are lit differently without the splat, so pixels of a plainly visible robot count as hidden.
 
+## A, B and C from one phone video of a room (2026-12-10)
+
+One phone video around a table in the hangar, with a thermos on it: the room, the thermos as an object of its own, and the
+G1 picking it up where it stood. No robot recording, no LiDAR, no board. A proof of concept: the one length that sets the
+scale, the table's 1400 mm, is assumed, and so are the thermos' mass (0.5 kg) and friction (0.8).
+
+| Check | Result |
+|---|---|
+| Camera poses (`phone_sfm.py`, COLMAP) | 204 of 204 frames, 0.65 px reprojection |
+| Room (`phone_room.py`) | table 1400 x 806 x 736 mm, 6 mm deeper and 4 mm lower than the usual 1400 x 800 x 740; 0.25 deg between table and floor |
+| Masks (`segment_sam2.py --at`) | 142 of 204 frames, median score 0.95; in the others the thermos is hidden or out of the picture |
+| Thermos (`object_fit.py --turned --closed --min-mask-score 0.9`) | 15 held-out frames: IoU 0.958 mean, 0.935 min, outline 0.37 px off; 78 mm wide, 269 mm tall |
+| Splat without the thermos (30 000 steps) | held out: PSNR 30.0, SSIM 0.92, LPIPS 0.15; 3.3 M Gaussians |
+| Pick (L40S, MJWarp, 5 ms) | 3 of 3, lifted 14.1 cm and held 2 s, index, middle and thumb in contact, 0.6 deg tilt at the end |
+
+The robot's pelvis is fixed, as at the hangar table. The grip, `{"point_in_palm": [0.1, 0.06, 0.0], "height_m": 0.09,
+"approach_m": 0.22, "yaw_rad": -0.3}` with REACH 0.47,-0.12, comes from a MuJoCo copy of the pick.
+
+```sh
+python real2sim/phone_ingest.py VIDEO.mov --frames-only --out FRAMES      # each script's docstring has its uv line
+python real2sim/phone_sfm.py poses FRAMES --out SFM
+python real2sim/phone_room.py SFM --out DATA --table-length-mm 1400 [--assumed] [--expect-mm 800,740]
+sky launch -y -d -c r2s-room -i 10 --down --env AT=X,Y,Z --env OBJECT=thermos --secret GH_TOKEN="$(gh auth token)" \
+    real2sim/sky/room.sky.yaml                                            # AT: room.json's thing to take out
+python real2sim/object_fit.py DATA thermos --turned --closed --min-mask-score 0.9 --physics    # with the node's masks
+python real2sim/object_usd.py DATA/objects/thermos/fit --out USD
+sky exec r2s-room -d --env ROOM=... --env OBJECT=... --env HEADING_DEG=90 --env REACH=0.47,-0.12 --env GRIP=... \
+    --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
+```
+
+- The splat looks right only from where the phone was. Behind the table and the robot it is a blur, so both observers stand
+  on the phone's side.
+- The thermos' lowest few centimetres are whitish: its texture takes in some of the table there.
+- Everything else on the table is fixed: part of the splat, with convex pieces for collision.
+
 ## Capture for the shared benchmark
 
 One small area of the hangar with a table and one graspable object, about a minute, overlapping views of both.
@@ -155,7 +192,8 @@ settle it.
 ## Not done yet
 
 - B for an object that is not round: the SAM 3D route has only run on the mug.
-- Measured sizes and masses: the mug's are assumed. Objects cut out of the room's splat.
+- Measured sizes and masses: the mug's and the thermos' are assumed, and so is the filmed room's scale.
+- More than one free object in a filmed room: the masks, the fit and the cut each take one object at a time.
 - C on our own scene: the station and pick run on master's hangar splat; the 11-18 room (collision.py's room.usda,
   the splat's USD) is not assembled into a pick scene yet, and the USD was not opened in Kit.
 - A comparison of collision.py's pieces with the hangar collision on master (same hall, other frame).

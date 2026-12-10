@@ -112,7 +112,7 @@ def main() -> None:
         "prop": asdict(prop), "grip": json.loads(args.grip) if args.grip else {}, "table_top_m": top,
         "table": room["table"], "scale": room["scale"],
         "observers": {"observer_front": [[1.30, side * 1.05, 1.45], [0.25, -0.10, 0.85]],
-                      "observer_back": [[-0.75, side * 0.80, 1.55], [0.50, -0.05, 0.80]]},
+                      "observer_side": [[0.45, side * 1.30, 1.40], [0.25, -0.05, 0.95]]},
         "sha256": {"room": sha256(path), "objects": sha256(objects), "prop": sha256(out / Path(prop.usd).name),
                    **({"splat": sha256(splat)} if splat is not None else {})},
         "room_description": loaded.describe(),
