@@ -20,7 +20,7 @@ torso), so cameras, LiDAR map, collision and objects share that frame without an
 | B1 object capture | `phone_ingest.py` (with the printed board of `board.py`), or `phone_ingest.py --frames-only` and `phone_sfm.py` (any video, the scale from one known dimension) | laptop CPU | a phone video around the object | a dataset in A1's format |
 | B2 masks | `object_gen/segment.py` (SAM 3, GPU node), or `object_gen/segment_sam2.py` (SAM 2.1, laptop) | see left | the dataset | the object's mask in every frame |
 | B3 shape | `object_gen/generate.py` (SAM 3D Objects, GPU node), or `object_fit.py --turned` for a round object | see left | frames and masks | a mesh; from SAM 3D without a size |
-| B4 fit | `object_fit.py`, `object_physics.py`, `object_turned.py` | laptop CPU (40 s) | dataset, masks, meshes | the object at scale, textured, with a convex collider, mass properties, held-out checks, rest and tilt tests |
+| B4 fit | `object_fit.py`, `object_physics.py`, `object_turned.py` | laptop CPU (40 s; about 4 min more per SAM 3D mesh) | dataset, masks, meshes | the object at scale, textured, with a convex collider, mass properties, held-out checks, rest and tilt tests |
 | B5 export | `object_usd.py` | laptop CPU | the fit | the file humanoid-sim spawns (`world/mesh_object.py`) and `prop.json` for the station |
 | C station + pick | `sim/`, `sky/pick.sky.yaml` | GPU node (Kit image) | the hangar splat + a prop | a saved station scene, a scripted Dex3 pick, renders |
 | C composite check | `sim/composite.py` | GPU node | the station's views, the splat's PLY | how Kit's picture compares with a splat render and the meshes put together by depth |
@@ -100,6 +100,22 @@ and picked by the G1. A proof of concept: the mug's height (95 mm), mass (0.3 kg
 The mug has its own grip, `--grip '{"height_m": 0.06, "pitch_rad": 0.25}'`, found in a MuJoCo copy of the pick. It held there
 with friction 0.3 to 1.0, at 0.3 and 0.45 kg, and with the mug up to 15 mm off.
 
+**SAM 3 and SAM 3D Objects on the same video (2026-12-10).** The whole job took 153 s on an L40S with the environments
+built, and needs 27 GB of its memory. Both fits below use SAM 3's masks and the same 15 held-out frames.
+
+| Check | Result |
+|---|---|
+| SAM 3 masks, prompt "mug" | all 117 frames in 29 s; IoU 0.984 (median) with SAM 2.1's, 0.85 at worst, on frames where SAM 2.1 missed the base |
+| `--turned` | IoU 0.980 mean, 0.953 min, outline 0.5 px off, 86 mm across |
+| SAM 3D mesh, only scaled and placed | IoU 0.85 to 0.92 over the three meshes, outline 2.1 to 4.5 px off |
+| SAM 3D mesh, proportions fitted too | IoU 0.957 to 0.964; the one kept (lowest training cost): 0.957 mean, 0.941 min, outline 1.1 px off, 93 x 91 mm across |
+| Rest and tilt (MuJoCo) of the one kept | settles by 0.5 mm and 0.7 deg; tips at 23 to 25 deg |
+
+- One image does not show an object's depth: the three meshes had to be stretched by up to 20 % along an axis, so
+  `object_fit.py` fits the proportions from the other views.
+- SAM 3D makes up the sides its image does not show: there the mug's pattern is a guess. `--turned` takes all of it
+  from the video. For a round object without a handle `--turned` is the better of the two; SAM 3D is for the others.
+
 **Kit's picture against a depth composite** (`sim/composite.py`, two observers, before the reach and at the end of the
 hold). RoboSnap renders the splat on its own and lays the meshes over it by depth. Here Kit's single pass is the better of
 the two, and the one to use:
@@ -134,8 +150,9 @@ settle it.
 
 ## Not done yet
 
-- B for objects that are not round: SAM 3 masks and SAM 3D Objects meshes (`object_gen/`) are written but have not run.
-  Both models' weights are gated on Hugging Face, and the node's environment build was fixed but not run since.
+- B for an object that is not round: the SAM 3D route has only run on the mug. Its mesh was not picked in Isaac, and it
+  comes out grey there: SAM 3D colours the vertices, and `object_usd.py` only carries a texture over. It also has over
+  a million faces, which nothing thins out yet.
 - Measured sizes and masses: the mug's are assumed. Objects cut out of the room's splat.
 - C on our own scene: the station and pick run on master's hangar splat; the 11-18 room (collision.py's room.usda,
   the splat's USD) is not assembled into a pick scene yet, and the USD was not opened in Kit.

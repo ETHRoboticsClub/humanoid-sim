@@ -140,6 +140,24 @@ def test_a_turned_cup_is_recovered_from_its_silhouettes():
     assert abs(free[3]) < 0.001
 
 
+def test_a_mesh_from_one_image_gets_its_proportions_from_the_other_views(tmp_path):
+    import object_fit as fit
+    import trimesh
+
+    views = _cup_views()
+    hull = fit.carve(views, {"center": [0, 0, 0.1], "half": [0.12, 0.12, 0.1]}, 0.0, 0.003, 0.95, 5)
+    cup = fit.TurnedFit(0.0)
+    V = cup.vertices(np.concatenate([[math.log(CUP_HEIGHT), 0.0, 0.0, 0.0], np.log(CUP_RADII)]))
+    V = np.stack([1.15 * V[:, 0], V[:, 2], -1.15 * V[:, 1]], axis=1) * 10  # y up, no size, 15 % too wide
+    trimesh.Trimesh(V, cup.F, process=False).export(tmp_path / "view.glb")
+    (c,) = fit.fit_meshes([tmp_path / "view.glb"], hull["surface"], views, 0.0, None)
+    sides = c["model"].stretch(c["x"])
+    assert abs(sides[1] / math.sqrt(sides[0] * sides[2]) - 1.15) < 0.02
+    size = np.ptp(c["model"].vertices(c["x"]), axis=0)
+    assert np.abs(size - [0.086, 0.086, CUP_HEIGHT]).max() < 0.002
+    assert fit.silhouette_scores(views, c["model"].vertices(c["x"]), c["mesh"].F)["iou_mean"] > 0.97
+
+
 def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
     import object_turned as cup
     import trimesh

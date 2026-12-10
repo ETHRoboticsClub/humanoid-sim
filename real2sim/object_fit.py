@@ -10,10 +10,11 @@ mesh only lends its shape: its scale, rotation and position are fitted to what t
   2. Simple shape. A box or a cylinder (objects.py's fits) to the hull, standing on the support, then refined against
      the masks like the mesh.
   3. Mesh. For each SAM 3D mesh: 24 orientations (its principal axes onto the hull's), each scaled and moved onto the
-     hull by a similarity ICP; the best few are refined (scale, rotation, translation) against every training view's
-     mask (the mesh's surface must project inside the mask, and the mask's outline must be covered), the support (its
-     lowest points on the surface) and, when the dataset has LiDAR, the returns inside the hull. The mesh with the
-     lowest training cost is kept.
+     hull by a similarity ICP; the best few, and the mesh standing up, are refined (scale, rotation, translation)
+     against every training view's mask (the mesh's surface must project inside the mask, and the mask's outline must
+     be covered), the support (its lowest points on the surface) and, when the dataset has LiDAR, the returns inside
+     the hull; then once more with the mesh's proportions free, as one image does not show them. The mesh with the
+     lowest training cost is kept; the report has its score with and without the new proportions.
   4. Checks, on frames the fit never used (split "test"): mask IoU and the mean outline distance (px) of both fits;
      the fitted dimensions against --measured (a ruler); with --physics, rest and tilt tests (object_physics.py).
   5. Export to DATA/objects/NAME/fit/: mesh.glb (the textured mesh in metres, its origin at its centre of mass, axes
@@ -293,18 +294,33 @@ def rotvec_matrix(r) -> np.ndarray:
     return Rotation.from_rotvec(r).as_matrix()
 
 
-class SimilarityFit:
-    """The mesh placed by x = [log scale, rotation vector (after R0), centre]: world = s R (p - pivot) + t."""
+class MeshFit:
+    """The mesh placed by x = [log scale, rotation vector, centre, and optionally the log stretch along each of the
+    mesh's own axes]: world = s R D (p - pivot) + t. A mesh made from one image has the right shape but guessed
+    proportions (the depth, above all), which the stretch puts right from the other views."""
 
-    def __init__(self, mesh: Mesh, R0: np.ndarray):
-        self.mesh, self.R0 = mesh, R0
+    STRETCH_PX = 5.0  # what the prior charges for a stretch by a factor e, in pixels of outline: 0.5 px for 10 %
 
-    def transform(self, x):
-        return math.exp(x[0]), rotvec_matrix(x[1:4]) @ self.R0, np.asarray(x[4:7], float)
+    def __init__(self, mesh: Mesh):
+        self.mesh = mesh
+
+    def matrix(self, x) -> np.ndarray:
+        M = np.eye(4)
+        M[:3, :3] = math.exp(x[0]) * rotvec_matrix(x[1:4]) @ np.diag(self.stretch(x))
+        M[:3, 3] = np.asarray(x[4:7], float) - M[:3, :3] @ self.mesh.pivot
+        return M
+
+    def stretch(self, x) -> np.ndarray:
+        return np.exp(np.asarray(x[7:10], float)) if len(x) > 7 else np.ones(3)
+
+    def prior(self, x) -> np.ndarray:
+        """Small stretches, none of them in common (that is the scale's)."""
+        k = np.asarray(x[7:10], float)
+        return np.concatenate([self.STRETCH_PX * k, [100.0 * k.sum()]]) if len(k) else np.zeros(1)
 
     def apply(self, x, P):
-        s, R, t = self.transform(x)
-        return s * (P - self.mesh.pivot) @ R.T + t
+        M = self.matrix(x)
+        return P @ M[:3, :3].T + M[:3, 3]
 
     def samples(self, x):
         return self.apply(x, self.mesh.samples)
@@ -515,7 +531,8 @@ def similarity_icp(src: np.ndarray, dst: np.ndarray, s: float, R: np.ndarray, t:
 
 
 def initial_poses(mesh: Mesh, hull_surface_pts: np.ndarray, keep: int = 3) -> list:
-    """The mesh's 24 principal-axis orientations onto the hull, each ICP-refined; the best ``keep`` as (x, chamfer)."""
+    """The mesh's 24 principal-axis orientations onto the hull, each ICP-refined, the best ``keep`` as (x, chamfer);
+    and the mesh standing up (its y axis is SAM 3D's up), turned to where it fits the hull best."""
     from scipy.spatial.transform import Rotation
 
     cH, AH, rH = pca_frame(hull_surface_pts)
@@ -534,8 +551,16 @@ def initial_poses(mesh: Mesh, hull_surface_pts: np.ndarray, keep: int = 3) -> li
         s, R, t = similarity_icp(src, dst, s, R, t)
         refined.append((chamfer(s * src @ R.T + t, dst), s, R, t))
     refined.sort(key=lambda c: c[0])
+    lo, hi = dst.min(axis=0), dst.max(axis=0)
+    s = float((hi[2] - lo[2]) / np.ptp(src[:, 1]))
+    standing = []
+    for yaw in np.arange(8) * math.pi / 4:
+        R = Rotation.from_euler("z", yaw).as_matrix() @ np.array([[1.0, 0, 0], [0, 0, -1.0], [0, 1.0, 0]])
+        P = s * src @ R.T
+        t = (lo + hi) / 2 - (P.min(axis=0) + P.max(axis=0)) / 2
+        standing.append((chamfer(P + t, dst), s, R, t))
     return [(np.concatenate([[math.log(s)], Rotation.from_matrix(R).as_rotvec(), t]), score)
-            for score, s, R, t in refined[:keep]]
+            for score, s, R, t in refined[:keep] + [min(standing, key=lambda c: c[0])]]
 
 
 # ------------------------------------------------------------------------------------------------------ checks
@@ -631,13 +656,6 @@ def load_sam3d(path: Path):
     return scene, np.asarray(geom.vertices, float), np.asarray(geom.faces, np.int64)
 
 
-def similarity_matrix(s: float, R: np.ndarray, t: np.ndarray, pivot: np.ndarray) -> np.ndarray:
-    M = np.eye(4)
-    M[:3, :3] = s * R
-    M[:3, 3] = t - s * R @ pivot
-    return M
-
-
 def export_mesh(scene, M_world: np.ndarray, com: np.ndarray, out_glb: Path):
     """The textured scene in metres, its origin at the centre of mass, axes the world's."""
     T = np.eye(4)
@@ -717,17 +735,20 @@ def fit_simple(surf: np.ndarray, support_z: float, shape: str, cylinder_tol: flo
 
 
 def fit_meshes(glbs: list, surf: np.ndarray, views, support_z: float, Q) -> list[dict]:
+    """Each mesh's best fit with one scale (x_rigid), then with its proportions free as well (x)."""
     out = []
     for glb in glbs:
         scene, V, F = load_sam3d(glb)
         mesh = Mesh(V, F)
-        best = None
+        model = MeshFit(mesh)
+        fits = []
         for x_init, icp_chamfer in initial_poses(mesh, surf):
-            model = SimilarityFit(mesh, np.eye(3))
-            x, cost, nfev = refine(model, x_init, views, support_z, Q)
-            if best is None or cost < best["cost"]:
-                best = {"glb": glb, "scene": scene, "mesh": mesh, "model": model, "x": x, "cost": cost, "nfev": nfev,
-                        "icp_chamfer_m": icp_chamfer}
+            x1, cost1, n1 = refine(model, x_init, views, support_z, Q)
+            x, cost, n2 = refine(model, np.concatenate([x1, np.zeros(3)]), views, support_z, Q)
+            fits.append({"glb": glb, "scene": scene, "mesh": mesh, "model": model, "x": x, "cost": cost,
+                         "nfev": n1 + n2, "icp_chamfer_m": icp_chamfer, "x_rigid": x1, "cost_rigid": cost1})
+        best = min(fits, key=lambda f: f["cost"])
+        best["x_rigid"] = min(fits, key=lambda f: f["cost_rigid"])["x_rigid"]
         out.append(best)
     return out
 
@@ -855,8 +876,10 @@ def main() -> int:
     chosen = None
     for c in fit_meshes(glbs, hull["surface"], fit_views, support_z, Q):
         Vm = c["model"].vertices(c["x"])
-        s, _, _ = c["model"].transform(c["x"])
-        entry = {"glb": c["glb"].name, "scale": round(s, 5), "train_cost": round(c["cost"], 3), "nfev": c["nfev"],
+        entry = {"glb": c["glb"].name, "scale": round(math.exp(c["x"][0]), 5),
+                 "stretch": c["model"].stretch(c["x"]).round(4).tolist(), "train_cost": round(c["cost"], 3),
+                 "nfev": c["nfev"],
+                 "test_without_stretch": silhouette_scores(test, c["model"].vertices(c["x_rigid"]), c["mesh"].F),
                  "icp_chamfer_m": round(c["icp_chamfer_m"], 4),
                  "train": silhouette_scores(fit_views, Vm, c["mesh"].F),
                  "test": silhouette_scores(test, Vm, c["mesh"].F), "dimensions": upright_dimensions(Vm, support_z)}
@@ -867,8 +890,7 @@ def main() -> int:
         c, entry = chosen
         entry["dimension_errors"] = dimension_errors(entry["dimensions"], measured)
         report["mesh"] = entry
-        s, Rm, tm = c["model"].transform(c["x"])
-        M = similarity_matrix(s, Rm, tm, c["mesh"].pivot)
+        M = c["model"].matrix(c["x"])
         world_mesh = c["mesh"].tm.copy()
         world_mesh.apply_transform(M)
         shapes["mesh"] = world_mesh

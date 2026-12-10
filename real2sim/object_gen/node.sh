@@ -40,7 +40,8 @@ export CONDA_EXE=$CONDA_HOME/bin/conda PATH=$CONDA_HOME/bin:$PATH
 [ -d "$RS/.git" ] || git clone -q https://github.com/robosnap/robosnap.git "$RS" || exit 1
 git -C "$RS" fetch -q origin && git -C "$RS" checkout -q "$ROBOSNAP_COMMIT" || exit 1
 t_env=$(date +%s)
-if [ ! -d "$CONDA_HOME/envs/robosnap-asset" ]; then
+READY=$CONDA_HOME/envs/.robosnap-ready  # a build that failed half way leaves the envs' folders: the installer goes on from them
+if [ ! -f "$READY" ]; then
   if "$AWS" s3 ls "$ENV_CACHE" > /dev/null 2>&1; then
     echo "envs from $ENV_CACHE"
     "$AWS" s3 cp --only-show-errors "$ENV_CACHE" - | tar -x -C "$CONDA_HOME/envs" || exit 1
@@ -48,13 +49,27 @@ if [ ! -d "$CONDA_HOME/envs/robosnap-asset" ]; then
   else
     echo "building the envs (RoboSnap's installer, about an hour the first time)"
     # Without the installer's other index, pypi.ngc.nvidia.com: its name no longer resolves (2026-12-09), and pip
-    # waits through five retries of it for every package.
-    (cd "$RS" && PIP_EXTRA_INDEX_URLS=https://download.pytorch.org/whl/cu121 MAX_JOBS=${MAX_JOBS:-4} \
-      bash scripts/install_auto_pipeline.sh -y --skip-lyra --skip-sim) \
-      > "$WORK/install.log" 2>&1 || { tail -60 "$WORK/install.log"; exit 1; }
+    # waits through five retries of it for every package. And with pip below 25.3, as later ones build every package in
+    # an isolated environment, where pytorch3d's setup.py does not find torch, and setuptools below 81, as SAM 3
+    # imports pkg_resources.
+    printf '%s\n' "pip<25.3" "setuptools<81" > "$WORK/pip-constraint.txt"
+    # SAM 3 imports four packages its own install does not bring; the installer goes on from an env that exists.
+    export PIP_CONSTRAINT="$WORK/pip-constraint.txt"
+    [ -d "$CONDA_HOME/envs/robosnap-sam3" ] || "$CONDA_EXE" create -q -y -n robosnap-sam3 python=3.12 pip > /dev/null || exit 1
+    "$CONDA_HOME/envs/robosnap-sam3/bin/python" -m pip install -q einops decord pycocotools psutil || exit 1
+    built=0
+    for try in 1 2 3; do  # the installer goes on from what is there; conda's server answers 503 now and then
+      (cd "$RS" && PIP_EXTRA_INDEX_URLS=https://download.pytorch.org/whl/cu121 MAX_JOBS=${MAX_JOBS:-4} \
+        bash scripts/install_auto_pipeline.sh -y --skip-lyra --skip-sim) > "$WORK/install.log" 2>&1 && { built=1; break; }
+      tail -20 "$WORK/install.log"
+      echo "try $try of the installer failed"
+      sleep 20
+    done
+    [ "$built" = 1 ] || exit 1
     tar -C "$CONDA_HOME/envs" -cf - robosnap-sam3 robosnap-asset | "$AWS" s3 cp --only-show-errors - "$ENV_CACHE" \
       --expected-size 60000000000 || { echo "env cache upload failed"; [ "${ENV_ONLY:-0}" != 1 ] || exit 1; }
   fi
+  touch "$READY"
 fi
 t_env_done=$(date +%s)
 if [ "${ENV_ONLY:-0}" = 1 ]; then
@@ -74,12 +89,13 @@ smi=$!
 t_seg=$(date +%s)
 if [ "$rc" = 0 ] && [ ! -f "$MASKS" ]; then
   PYTHONPATH="$RS/third_party/sam3" "$PY_SAM3" real2sim/object_gen/segment.py "$WORK" "$NAME" --prompt "$PROMPT" \
-    --checkpoint "$RS/checkpoints/sam3/sam3.pt" ${NEAR:+--near "$NEAR"} 2>&1 | tail -5 || rc=1
+    --checkpoint "$RS/checkpoints/sam3/sam3.pt" ${NEAR:+"--near=$NEAR"} 2>&1 | tail -5 || rc=1
   [ -f "$WORK/objects/$NAME/masks.json" ] || rc=1
 fi
 t_gen=$(date +%s)
 if [ "$rc" = 0 ]; then
-  (cd "$RS/third_party/sam-3d-objects" && LIDRA_SKIP_INIT=1 "$PY_ASSET" "$OLDPWD/real2sim/object_gen/generate.py" \
+  (cd "$RS/third_party/sam-3d-objects" && LIDRA_SKIP_INIT=1 CONDA_PREFIX="$CONDA_HOME/envs/robosnap-asset" \
+    "$PY_ASSET" "$OLDPWD/real2sim/object_gen/generate.py" \
     "$WORK" "$NAME" --config "$RS/checkpoints/sam-3d-objects/pipeline.yaml" --sam3d-dir . --views "$VIEWS") 2>&1 \
     | tail -8 || rc=1
   ls "$WORK/objects/$NAME/sam3d/"*.glb > /dev/null 2>&1 || rc=1
