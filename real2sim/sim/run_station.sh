@@ -6,7 +6,7 @@
 # STAGES picks a subset: "asset station picks render summary" (default), and "layers", composite.py's input. OBJECT (a
 # prop.json, object_usd.py) and GRIP (JSON of Grip's fields) put a fitted object on the table instead of the can. ROOM, a
 # folder with a phone_room.py room.json and its splat.ply, is picked in instead of the hangar (room_station.py), the
-# robot facing HEADING_DEG.
+# robot facing HEADING_DEG with the object REACH (ahead, left; m) of its pelvis.
 set -uo pipefail
 HANGAR=${HANGAR:-/data/hangar}
 OUT=${OUT:-outputs/real2sim}
@@ -20,7 +20,8 @@ if has asset; then
 fi
 if has station && [ -n "${ROOM:-}" ]; then
   python real2sim/sim/room_station.py --room "$ROOM/room.json" --splat "$ROOM/splat.ply" --object "$OBJECT" \
-    --out "$OUT/station" --heading-deg "${HEADING_DEG:-0}" ${GRIP:+--grip "$GRIP"} > "$OUT/station.log" 2>&1 \
+    --out "$OUT/station" --heading-deg "${HEADING_DEG:-0}" --reach="${REACH:-0.42,-0.12}" \
+    ${GRIP:+--grip "$GRIP"} > "$OUT/station.log" 2>&1 \
     || { echo "room_station failed:"; tail -30 "$OUT/station.log"; exit 1; }
   tail -60 "$OUT/station.log"
 elif has station; then

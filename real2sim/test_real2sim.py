@@ -198,6 +198,11 @@ def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
                          np.linspace(0, CUP_HEIGHT, 500))
     assert 0.2 * solid < tm.volume < 0.35 * solid  # about 4 mm of a 40 mm radius, and the floor
     assert uv.min() >= 0 and uv.max() <= 1
+    path, info = cup.profile(CUP_RADII, CUP_HEIGHT, wall=0.004, floor=0.006, closed=True)  # a bottle: all of it
+    V, F, _ = cup.turn(path)
+    tm = trimesh.Trimesh(V, F)
+    tm.merge_vertices()
+    assert tm.is_watertight and abs(tm.volume / solid - 1) < 0.01 and info["inside_from"] > len(path) - 2
 
 
 def test_white_balance_takes_the_rooms_light_out_of_a_texture():
@@ -269,6 +274,18 @@ def test_a_filmed_room_gets_its_frame_and_size_from_the_table(tmp_path, monkeypa
     eyes = np.array([np.array(f["T_world_camera"])[:3, 3]
                      for f in json.loads((tmp_path / "room" / "frames.json").read_text())["frames"]])
     assert np.abs(eyes[:, 2] - 1.6).max() < 0.02 and (eyes[:, 0] < 0).all()
+
+
+def test_the_mask_prompt_reaches_the_table_below_the_points():
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "object_gen"))
+    from segment_sam2 import down_to, silhouette
+
+    lid = np.array([[0.0, 0.0, 0.96], [0.04, 0.0, 0.98], [0.0, 0.04, 1.0]])  # a bottle's lid; its plain body has none
+    P = down_to(lid, 0.74)
+    assert P[:, 2].min() == pytest.approx(0.74) and P[:, 2].max() == pytest.approx(1.0)
+    assert {tuple(p) for p in P[:, :2]} == {tuple(p) for p in lid[:, :2]}
+    inside = silhouette(np.array([[10.0, 10], [30, 10], [30, 50], [10, 50], [20, 30]]), 64, 64)
+    assert inside[30, 20] and not inside[30, 40] and inside.sum() == pytest.approx(20 * 40, rel=0.1)
 
 
 def test_an_object_is_cut_out_of_a_splat_and_the_table_closed():
