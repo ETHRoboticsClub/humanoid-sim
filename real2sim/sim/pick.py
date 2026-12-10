@@ -109,10 +109,22 @@ def observer_cameras(usd: Path, pelvis_z: float, depth: bool = False) -> dict:
     return out
 
 
-def patch_sim_core(entities: dict) -> None:
-    """Make every SimCore built from here on (the sensor session builds its own) step at :data:`PHYSICS` and carry
-    ``entities`` too. humanoid-sim's SimCore takes both; the session does not pass them through."""
+def patch_sim_core(entities: dict, yaw_rad: float = 0.0) -> None:
+    """Make every SimCore built from here on (the sensor session builds its own) step at :data:`PHYSICS`, carry
+    ``entities`` too and start the robot turned by ``yaw_rad``. humanoid-sim's SimCore takes the first two; the session
+    does not pass them through, and both leave a room's spawn heading to the caller."""
+    import humanoid_sim.physics.isaaclab as backend
     import humanoid_sim.sim as sim_module
+
+    if yaw_rad:
+        straight = backend.articulation_cfg
+
+        def turned(*args, **kwargs):
+            cfg = straight(*args, **kwargs)
+            cfg.init_state.rot = (0.0, 0.0, math.sin(yaw_rad / 2), math.cos(yaw_rad / 2))  # x y z w
+            return cfg
+
+        backend.articulation_cfg = turned
 
     base = sim_module.SimCore
     if getattr(base, "_station", False):
@@ -247,7 +259,10 @@ def build(args, scene: dict):
     entities = {CONTACT_SENSOR: contact_sensor()}
     if args.render:
         entities.update(observer_cameras(usd, base_z, depth=args.layers is not None))
-    patch_sim_core(entities)
+    from humanoid_sim.world.room import Room
+
+    room = Room.load(scene["room"], scene["spawn"], files=False)
+    patch_sim_core(entities, room.spawn.yaw_rad)
     if args.render:
         from humanoid_sim.sensors.session import SensorSession, SessionCfg
 
@@ -266,9 +281,7 @@ def build(args, scene: dict):
     import humanoid_sim.sim as sim_module
     from humanoid_sim.devices.demand import DriveDemand
     from humanoid_sim.world.objects import WorldObjects
-    from humanoid_sim.world.room import Room
 
-    room = Room.load(scene["room"], scene["spawn"], files=False)
     sim = sim_module.SimCore(usd, device=args.device, robot=ROBOT, fixed_base=True, base_height_m=base_z,
                              scene=room.boxes, collision=room.hulls, objects=WorldObjects.load(scene["objects"]),
                              render_each_step=False)
@@ -322,6 +335,9 @@ def main() -> None:
         from humanoid_sim.sensors.geometry import quat_matrix
 
         R_pelvis = quat_matrix(root[3:])
+        heading = scene["room_description"]["spawn"]["yaw_rad"]
+        if abs(math.remainder(math.atan2(R_pelvis[1, 0], R_pelvis[0, 0]) - heading, 2 * math.pi)) > 1e-3:
+            raise RuntimeError(f"the robot starts at {root.round(3).tolist()}, not turned by {heading:.3f} rad")
         prop = sim.backend.objects.state()
         centre_w = prop.free_position_m[0, 0].double().cpu().numpy()
         height = float(scene["prop"]["height_m"])
