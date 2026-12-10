@@ -1,0 +1,54 @@
+rosbag2_bagfile_information:
+  compression_format: ''
+  compression_mode: ''
+  custom_data: null
+  duration:
+    nanoseconds: 119074781
+  files:
+  - duration:
+      nanoseconds: 119074781
+    message_count: 66
+    path: bag-v1-2026-12-10.db3
+    starting_time:
+      nanoseconds_since_epoch: 1796907863897594022
+  message_count: 66
+  relative_file_paths:
+  - bag-v1-2026-12-10.db3
+  ros_distro: rosbags
+  starting_time:
+    nanoseconds_since_epoch: 1796907863897594022
+  storage_identifier: sqlite3
+  topics_with_message_count:
+  - message_count: 1
+    topic_metadata:
+      name: /drive_gains/state
+      offered_qos_profiles: ''
+      serialization_format: cdr
+      type: msg_ethrc/msg/DriveGains
+      type_description_hash: 
+        RIHS01_0000000000000000000000000000000000000000000000000000000000000000
+  - message_count: 40
+    topic_metadata:
+      name: /rt/imu
+      offered_qos_profiles: ''
+      serialization_format: cdr
+      type: sensor_msgs/msg/Imu
+      type_description_hash: 
+        RIHS01_7d9a00ff131080897a5ec7e26e315954b8eae3353c3f995c55faf71574000b5b
+  - message_count: 20
+    topic_metadata:
+      name: /ethrc/drive_feedback
+      offered_qos_profiles: ''
+      serialization_format: cdr
+      type: msg_ethrc/msg/DriveFeedback
+      type_description_hash: 
+        RIHS01_0000000000000000000000000000000000000000000000000000000000000000
+  - message_count: 5
+    topic_metadata:
+      name: /rt/body_control
+      offered_qos_profiles: ''
+      serialization_format: cdr
+      type: msg_ethrc/msg/BodyControlFrame
+      type_description_hash: 
+        RIHS01_0000000000000000000000000000000000000000000000000000000000000000
+  version: 8

@@ -5,7 +5,7 @@ std_msgs/Header header
 # Every receiver refuses a frame other than a stop whose header.stamp is unset, ahead of
 # its clock, or older than this when it takes the frame: the frame no longer states the
 # authority's current intent. A receiver that takes plant time on its own /clock
-# subscription admits the lead ethrc_body_bridge.feedback.PLANT_STAMP_LEAD_S allows.
+# subscription admits the lead ethrc_control_contract.body.PLANT_STAMP_LEAD_S allows.
 # The robot API streams at 50 Hz, far inside the bound.
 uint64 MAX_STAMP_AGE_NS=500000000
 
@@ -16,7 +16,6 @@ uint8 KIND_GRANT=1
 uint8 KIND_COMMAND=2
 uint8 KIND_REVOKE=3
 uint8 KIND_HOLD=4
-uint8 KIND_RENEW=5
 # Ends any grant and fences commands. Receivers check only robot_id and
 # stop_profile_id: no session, grant, stamp age or sequence order refuses a stop,
 # and an out-of-order one never lowers the sequence floor.
@@ -33,6 +32,16 @@ uint8 KIND_MANUAL=10
 uint8 KIND_CLEAR_ESTOP=11
 # Powers off only the named control scope through its safety lane.
 uint8 KIND_POWER_OFF=12
+# Binds the receiver's live grant to the sending authority runtime: it names the live
+# grant (grant_id, component_session_id, source_id) under the new authority_runtime_id.
+# Refused while no grant is live or it names another grant. Nothing is fenced and the
+# reference is kept: what runs under the grant runs on. The sequence floor restarts at
+# this frame for the new runtime, and every later frame must carry that runtime. A
+# grant has no lifetime: it ends only by REVOKE, STOP, or a receiver restart, so a
+# restarted authority adopts it. A loop session whose ADOPT a receiver refused sends
+# another ADOPT naming its previous runtime, rebinding any receiver that took the first.
+# Carries no command, mode, stop or clear_latches field.
+uint8 KIND_ADOPT=13
 
 uint8 MODE_POWERED=1
 uint8 MODE_STIFF=2
@@ -65,12 +74,16 @@ uint64 sequence
 # Client input sequence for MANUAL_CONTROL; zero for non-input commands.
 uint64 input_sequence
 
-# Receiver-local lifetime from receipt. Renewals replace the deadline without
-# changing a reference. Zero is valid for REVOKE, HOLD, STOP and MODE.
-uint64 valid_for_ns
-
 # Present on COMMAND or MANUAL. MANUAL carries only explicitly selected joints.
-# Joint coordinates are semantic radians.
+# Joint coordinates are semantic radians. A COMMAND is a stream (a policy's targets, a
+# planned path): where the description sets a runaway rule, once a joint's reference has
+# caught up with it, each frame's position is the reference at once, as in the simulators
+# policies are trained in, and a position farther than the runaway step from the joint's
+# last target trips its mechanism (frozen) and refuses the frame. A MANUAL target, every
+# frame until the reference catches up (a mechanism's first command, after a stop, hold
+# or revoke, after a MANUAL frame), and every frame without a runaway rule moves at
+# the joint's velocity limit. Either way, where the description sets a runaway rule, the
+# reference stays within its step of the measured position.
 string[] joint_ids
 float64[] positions_rad
 # COMMAND and MANUAL, optional: each joint's velocity at positions_rad in rad/s, in joint_ids
