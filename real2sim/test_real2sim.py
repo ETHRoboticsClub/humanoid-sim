@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ingest import Trajectory, deskew, fit_floor, matrix, voxel_centroids  # noqa: E402
@@ -156,6 +157,31 @@ def test_a_mesh_from_one_image_gets_its_proportions_from_the_other_views(tmp_pat
     size = np.ptp(c["model"].vertices(c["x"]), axis=0)
     assert np.abs(size - [0.086, 0.086, CUP_HEIGHT]).max() < 0.002
     assert fit.silhouette_scores(views, c["model"].vertices(c["x"]), c["mesh"].F)["iou_mean"] > 0.97
+
+
+def test_a_mesh_with_coloured_vertices_is_thinned_and_gets_a_texture(tmp_path):
+    import trimesh
+
+    pytest.importorskip("xatlas")
+    import object_usd
+
+    ball = trimesh.creation.icosphere(subdivisions=5, radius=0.05)
+    hollow = trimesh.creation.icosphere(subdivisions=2, radius=0.02)
+    hollow.invert()
+    tm = trimesh.util.concatenate([ball, hollow])
+    red = tm.vertices[:, 2] > 0
+    tm.visual = trimesh.visual.ColorVisuals(tm, vertex_colors=np.where(red[:, None], (200, 30, 30), (30, 30, 200)))
+    tm.export(tmp_path / "mesh.glb")
+    V, F, uv, image, rgb = object_usd.load_glb(tmp_path / "mesh.glb")
+    assert uv is None and image is None and len(F) > 20000
+    v, f, uv, image = object_usd.thin(V, F, rgb, 2000, 512)
+    assert 1000 < len(f) <= 2000
+    r = np.linalg.norm(v[f].mean(axis=1), axis=1)
+    assert r.min() > 0.048 and r.max() < 0.051  # still the ball, without the hollow in it
+    at = uv[f].mean(axis=1) * 512
+    tex = np.asarray(image)[511 - at[:, 1].astype(int), at[:, 0].astype(int)]
+    z = v[f].mean(axis=1)[:, 2]
+    assert (tex[z > 0.003] == (200, 30, 30)).all() and (tex[z < -0.003] == (30, 30, 200)).all()
 
 
 def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
