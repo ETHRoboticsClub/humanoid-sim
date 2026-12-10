@@ -1,0 +1,205 @@
+"""Checks of the real2sim steps on synthetic data (no recording needed):
+
+    uv run --no-project --python 3.12 --with pytest --with numpy --with scipy --with opencv-python-headless \
+        --with trimesh --with pillow --with usd-core python -m pytest real2sim/test_real2sim.py -q
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ingest import Trajectory, deskew, fit_floor, matrix, voxel_centroids  # noqa: E402
+from objects import fit_object  # noqa: E402
+
+
+def test_fit_floor_levels_a_tilted_floor():
+    rng = np.random.default_rng(0)
+    xy = rng.uniform(-10, 10, (200_000, 2))
+    tilt = math.radians(2.0)
+    z = 0.3 + xy[:, 0] * math.tan(tilt) + rng.normal(0, 0.02, len(xy))
+    furniture = np.column_stack([rng.uniform(-2, 2, (20_000, 2)), rng.uniform(0.4, 1.0, 20_000)])
+    pts = np.vstack([np.column_stack([xy, z]), furniture])
+    T, rep = fit_floor(pts)
+    floor = np.column_stack([xy, z]) @ T[:3, :3].T + T[:3, 3]
+    assert abs(rep["tilt_deg"] - 2.0) < 0.05
+    assert abs(np.median(floor[:, 2])) < 0.005
+    assert np.percentile(np.abs(floor[:, 2]), 95) < 0.05
+
+
+def test_deskew_places_points_by_their_own_time():
+    # The sensor moves 1 m/s along x; a point seen 0.1 s into the sweep at sensor (1, 0, 0) is at world x = 1.1.
+    t = np.arange(0, 11) * 100_000_000
+    T = np.array([matrix([k * 0.1, 0, 0], [0, 0, 0, 1]) for k in range(11)])
+    traj = Trajectory(t, T)
+    fields = {"x": np.array([1.0, 1.0], np.float32), "y": np.zeros(2, np.float32), "z": np.zeros(2, np.float32),
+              "t": np.array([0.0, 0.1], np.float32)}
+    world, origin = deskew(fields, 200_000_000, traj)
+    assert np.allclose(world[:, 0], [1.2, 1.3], atol=1e-6)
+    assert np.allclose(origin, [0.25, 0, 0], atol=1e-6)
+
+
+def test_voxel_centroids_counts_and_means():
+    pts = np.array([[0.001, 0.001, 0.001], [0.002, 0.002, 0.002], [0.5, 0.5, 0.5]], np.float32)
+    cen, val, cnt = voxel_centroids(pts, np.array([1.0, 3.0, 5.0], np.float32), 0.03)
+    order = np.argsort(cnt)
+    assert cnt[order].tolist() == [1, 2]
+    assert np.allclose(val[order], [5.0, 2.0])
+    assert np.allclose(cen[order][1], [0.0015] * 3, atol=1e-6)
+
+
+def _table_with(obj_pts, rng):
+    top = np.column_stack([rng.uniform(-0.4, 0.4, (6000, 2)), 0.705 + rng.normal(0, 0.004, 6000)])
+    return np.vstack([top, obj_pts])
+
+
+def test_a_can_on_a_table_is_a_cylinder_of_its_size():
+    rng = np.random.default_rng(1)
+    ang = rng.uniform(-math.pi / 2, math.pi / 2, 3000)  # seen from one half only
+    z = rng.uniform(0.705, 0.805, 3000)
+    can = np.column_stack([0.1 + 0.033 * np.cos(ang), -0.05 + 0.033 * np.sin(ang), z]) + rng.normal(0, 0.002, (3000, 3))
+    pts = _table_with(can, rng)
+    origins = np.tile([1.0, 0.0, 1.2], (len(pts), 1))
+    box = {"center": [0.1, -0.05, 0.76], "half": [0.1, 0.1, 0.1], "yaw": 0.0}
+    fit = fit_object(pts, origins, box, "auto", 0.01, 0.15)
+    assert fit["shape"] == "cylinder"
+    assert abs(fit["size_m"][0] - 0.033) < 0.004
+    assert abs(fit["size_m"][1] - 0.10) < 0.01
+    assert abs(fit["support_height_m"] - 0.705) < 0.003
+    assert np.allclose(fit["position_m"][:2], [0.1, -0.05], atol=0.005)
+
+
+def test_a_block_on_a_table_is_a_box_of_its_size():
+    rng = np.random.default_rng(2)
+    n = 4000
+    local = np.column_stack([rng.uniform(-0.05, 0.05, n), rng.uniform(-0.02, 0.02, n), rng.uniform(0.0, 0.04, n)])
+    face = rng.integers(0, 3, n)  # put each point on a face: +x, +y or the top
+    local[face == 0, 0] = 0.05
+    local[face == 1, 1] = 0.02
+    local[face == 2, 2] = 0.04
+    yaw = 0.4
+    R = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
+    block = local @ R.T + [0.0, 0.1, 0.705]
+    block = np.vstack([block, (local * [-1, -1, 1]) @ R.T + [0.0, 0.1, 0.705]])  # and the opposite sides
+    pts = _table_with(block, rng)
+    origins = np.tile([1.0, 0.0, 1.2], (len(pts), 1))
+    fit = fit_object(pts, origins, {"center": [0.0, 0.1, 0.73], "half": [0.12, 0.12, 0.08], "yaw": 0.0}, "auto",
+                     0.01, 0.15)
+    assert fit["shape"] == "box"
+    sides = sorted(fit["size_m"][:2])
+    assert abs(sides[0] - 0.04) < 0.006 and abs(sides[1] - 0.10) < 0.006
+    assert abs(fit["size_m"][2] - 0.04) < 0.006
+    assert abs(fit["support_height_m"] - 0.705) < 0.003
+
+
+# -- a fitted object -----------------------------------------------------------------------------------------------
+
+CUP_RADII = np.array([0.025, 0.031, 0.036, 0.039, 0.041, 0.042, 0.0425, 0.043, 0.043])
+CUP_HEIGHT = 0.095
+
+
+def _cup_views(n=16):
+    """Silhouettes of a turned cup at (0.02, -0.01) on z = 0, from a ring of cameras at two heights."""
+    import object_fit as fit
+
+    model = fit.TurnedFit(0.0)
+    x = np.concatenate([[math.log(CUP_HEIGHT), 0.02, -0.01, 0.0], np.log(CUP_RADII)])
+    V = model.vertices(x)
+    K, wh = np.array([[560.0, 0, 319.5], [0, 560.0, 239.5], [0, 0, 1.0]]), (640, 480)
+    views = []
+    for i in range(n):
+        a, h = 2 * math.pi * i / n, (0.18, 0.4)[i % 2]
+        eye = np.array([0.35 * math.cos(a), 0.35 * math.sin(a), h])
+        z = np.array([0.0, 0.0, 0.04]) - eye
+        z /= np.linalg.norm(z)
+        right = np.cross(z, [0.0, 0.0, 1.0])
+        right /= np.linalg.norm(right)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = np.column_stack([right, np.cross(z, right), z]), eye
+        frame = {"file": f"{i}.jpg", "split": "train", "T_world_camera": T.tolist()}
+        blank = fit.View(frame, np.ones((wh[1], wh[0]), bool), K, wh)
+        views.append(fit.View(frame, blank.rasterize(V, model.F), K, wh))
+    return views
+
+
+def test_a_turned_cup_is_recovered_from_its_silhouettes():
+    import object_fit as fit
+
+    views = _cup_views()
+    hull = fit.carve(views, {"center": [0, 0, 0.1], "half": [0.12, 0.12, 0.1]}, 0.0, 0.003, 0.95, 5)
+    model, x, _, _ = fit.fit_turned(hull["surface"], 0.0, views)
+    assert abs(model.height(x) - CUP_HEIGHT) < 0.001
+    assert np.abs(x[1:3] - [0.02, -0.01]).max() < 0.0007
+    assert np.abs(model.radii(x) - CUP_RADII).max() < 0.0015
+    # With its base free the fit finds the table where it is.
+    _, free, _, _ = fit.fit_turned(hull["surface"], 0.0, views, free_base=True)
+    assert abs(free[3]) < 0.001
+
+
+def test_a_mesh_from_one_image_gets_its_proportions_from_the_other_views(tmp_path):
+    import object_fit as fit
+    import trimesh
+
+    views = _cup_views()
+    hull = fit.carve(views, {"center": [0, 0, 0.1], "half": [0.12, 0.12, 0.1]}, 0.0, 0.003, 0.95, 5)
+    cup = fit.TurnedFit(0.0)
+    V = cup.vertices(np.concatenate([[math.log(CUP_HEIGHT), 0.0, 0.0, 0.0], np.log(CUP_RADII)]))
+    V = np.stack([1.15 * V[:, 0], V[:, 2], -1.15 * V[:, 1]], axis=1) * 10  # y up, no size, 15 % too wide
+    trimesh.Trimesh(V, cup.F, process=False).export(tmp_path / "view.glb")
+    (c,) = fit.fit_meshes([tmp_path / "view.glb"], hull["surface"], views, 0.0, None)
+    sides = c["model"].stretch(c["x"])
+    assert abs(sides[1] / math.sqrt(sides[0] * sides[2]) - 1.15) < 0.02
+    size = np.ptp(c["model"].vertices(c["x"]), axis=0)
+    assert np.abs(size - [0.086, 0.086, CUP_HEIGHT]).max() < 0.002
+    assert fit.silhouette_scores(views, c["model"].vertices(c["x"]), c["mesh"].F)["iou_mean"] > 0.97
+
+
+def test_the_hollow_cup_is_closed_and_has_its_walls_volume():
+    import object_turned as cup
+    import trimesh
+
+    path, _ = cup.profile(CUP_RADII, CUP_HEIGHT, wall=0.004, floor=0.006)
+    V, F, uv = cup.turn(path)
+    tm = trimesh.Trimesh(V, F)
+    tm.merge_vertices()
+    assert tm.is_watertight and tm.is_winding_consistent and tm.volume > 0
+    solid = np.trapezoid(math.pi * np.interp(np.linspace(0, 1, 500), np.linspace(0, 1, 9), CUP_RADII) ** 2,
+                         np.linspace(0, CUP_HEIGHT, 500))
+    assert 0.2 * solid < tm.volume < 0.35 * solid  # about 4 mm of a 40 mm radius, and the floor
+    assert uv.min() >= 0 and uv.max() <= 1
+
+
+def test_white_balance_takes_the_rooms_light_out_of_a_texture():
+    from object_turned import white_balance
+
+    tex = np.full((20, 20, 3), (90, 60, 30), np.uint8)  # something darker, under the same warm light
+    tex[:2] = (200, 160, 120)  # the white glaze
+    out, gains = white_balance(tex, 0.8)
+    assert np.ptp(out[0, 0].astype(int)) <= 1 and abs(int(out[0, 0, 0]) - 231) <= 1  # grey, 0.8 in linear light
+    assert gains[0] < gains[1] < gains[2]
+
+
+def test_kits_picture_and_the_depth_composite_agree_where_the_splat_hides_the_mesh():
+    """A mesh 1 m away, its lower quarter behind a splat 0.9 m away; Kit's picture right, then with the mesh drawn over."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "sim"))
+    from composite import compare
+
+    shape = (80, 120)
+    rng = np.random.default_rng(0)
+    mesh, splat = (rng.integers(lo, lo + 30, (*shape, 3)).astype(np.uint8) for lo in (20, 190))
+    depth, splat_depth = np.full(shape, np.inf), np.full(shape, 2.0)
+    depth[20:60, 30:90] = 1.0
+    splat_depth[50:60] = 0.9
+    full = np.where((depth < splat_depth)[..., None], mesh, splat)
+    view = {"rgb_full": full, "rgb_mesh": mesh, "rgb_splat": splat, "depth_mesh": depth, "depth_prop": depth,
+            "K": np.array([[100.0, 0, 60], [0, 100.0, 40], [0, 0, 1]]), "T_world_camera": np.eye(4)}
+    report, composite, _ = compare(view, splat.astype(float), splat_depth, 30.0, 0.705)
+    assert report["prop"]["agree"] == 1.0 and report["prop"]["hidden_by_splat_kit"] == 0.25
+    assert np.abs(composite.astype(int) - full).max() <= 1
+    view["rgb_full"] = np.where(np.isfinite(depth)[..., None], mesh, splat)
+    report, _, _ = compare(view, splat.astype(float), splat_depth, 30.0, 0.705)
+    assert report["prop"]["agree"] == 0.75 and report["prop"]["hidden_by_splat_kit"] == 0.0
