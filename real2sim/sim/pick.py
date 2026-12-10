@@ -300,6 +300,7 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     scene = load_scene(Path(args.scene))
+    OBSERVERS.update(scene.get("observers", {}))  # a room's own: these two may stand behind its wall
     wall0 = time.perf_counter()
 
     kit = None

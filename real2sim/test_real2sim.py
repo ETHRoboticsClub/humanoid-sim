@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -207,6 +208,90 @@ def test_white_balance_takes_the_rooms_light_out_of_a_texture():
     out, gains = white_balance(tex, 0.8)
     assert np.ptp(out[0, 0].astype(int)) <= 1 and abs(int(out[0, 0, 0]) - 231) <= 1  # grey, 0.8 in linear light
     assert gains[0] < gains[1] < gains[2]
+
+
+# -- a room filmed by phone ------------------------------------------------------------------------------------------
+
+def _filmed_table(out: Path, length=1.4, depth=0.8, height=0.74, scale=0.21):
+    """phone_sfm.py's output for a white table on a dark floor before a wall, turned, shifted and without a size."""
+    import cv2
+
+    rng = np.random.default_rng(0)
+    (out / "images").mkdir(parents=True)
+    cam = {"width": 960, "height": 540, "fx": 700.0, "fy": 700.0, "cx": 479.5, "cy": 269.5}
+    K = np.array([[700.0, 0, 479.5], [0, 700.0, 269.5], [0, 0, 1]])
+    top = np.array([[x, y, height] for x, y in ((-depth, -length), (-depth, length), (depth, length), (depth, -length))])
+    top[:, :2] /= 2
+    side = np.stack([top[0], top[1], top[1] - [0, 0, 0.025], top[0] - [0, 0, 0.025]])  # the front, a shade darker
+    turn = np.array([[math.cos(0.7), -math.sin(0.7), 0], [math.sin(0.7), math.cos(0.7), 0], [0, 0, 1]])
+    frames = []
+    for i, a in enumerate(np.linspace(-1.1, 1.1, 24)):
+        eye = np.array([-1.9 * math.cos(a), 1.9 * math.sin(a), 1.6])
+        z = np.array([0.0, 0.0, 0.6]) - eye
+        z /= np.linalg.norm(z)
+        right = np.cross(z, [0.0, 0.0, 1.0])
+        right /= np.linalg.norm(right)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = np.column_stack([right, np.cross(z, right), z]), eye
+        img = np.full((540, 960, 3), 70, np.uint8)
+        for quad, shade in ((side, 190), (top, 235)):
+            q = (quad - eye) @ T[:3, :3] @ K.T
+            cv2.fillConvexPoly(img, np.round(16 * q[:, :2] / q[:, 2:]).astype(np.int32), (shade,) * 3, cv2.LINE_AA, 4)
+        cv2.imwrite(str(out / "images" / f"{i:06d}.jpg"), img)
+        T[:3, :3] = turn @ T[:3, :3]
+        T[:3, 3] = scale * turn @ T[:3, 3] + [0.3, -0.2, 0.05]
+        frames.append({"file": f"images/{i:06d}.jpg", "split": "train", "T_world_camera": T.tolist()})
+    on = rng.uniform(-0.5, 0.5, (400, 2)) * [depth, length]
+    P = np.concatenate([
+        np.column_stack([rng.uniform(-2, 0.45, 4000), rng.uniform(-2, 2, 4000), np.zeros(4000)]),
+        np.column_stack([on, np.full(400, height)]),
+        np.column_stack([np.full(6000, 0.45), rng.uniform(-2, 2, 6000), rng.uniform(0, 2, 6000)]),
+        rng.uniform(-0.04, 0.04, (300, 3)) + [-0.1, -0.5, height + 0.06]])  # something on the table
+    P = scale * P @ turn.T + [0.3, -0.2, 0.05]
+    np.savez(out / "sparse.npz", points=P, rgb=np.full((len(P), 3), 128, np.uint8), track=np.full(len(P), 9))
+    (out / "frames.json").write_text(json.dumps({"camera": cam, "frames": frames}))
+    (out / "meta.json").write_text("{}")
+
+
+def test_a_filmed_room_gets_its_frame_and_size_from_the_table(tmp_path, monkeypatch):
+    import phone_room
+
+    _filmed_table(tmp_path / "sfm")
+    monkeypatch.setattr(sys, "argv", ["phone_room.py", str(tmp_path / "sfm"), "--out", str(tmp_path / "room"),
+                                      "--table-length-mm", "1400"])
+    assert phone_room.main() == 0
+    room = json.loads((tmp_path / "room" / "room.json").read_text())
+    assert np.abs(np.subtract(room["table"]["half_xy_m"], [0.4, 0.7])).max() < 0.004
+    assert abs(room["table"]["top_m"] - 0.74) < 0.005
+    assert abs(room["wall"]["offset_m"] - 0.45) < 0.006 and room["wall"]["normal_xy"][0] > 0.999
+    (thing,) = room["things"]
+    assert thing["on"] == "table" and np.abs(np.subtract(thing["middle_m"], [-0.1, -0.5, 0.8])).max() < 0.02
+    eyes = np.array([np.array(f["T_world_camera"])[:3, 3]
+                     for f in json.loads((tmp_path / "room" / "frames.json").read_text())["frames"]])
+    assert np.abs(eyes[:, 2] - 1.6).max() < 0.02 and (eyes[:, 0] < 0).all()
+
+
+def test_an_object_is_cut_out_of_a_splat_and_the_table_closed():
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "splat"))
+    from cut_object import colours, cut
+
+    rng = np.random.default_rng(0)
+    g = np.zeros(60000, dtype=[(k, "<f4") for k in ("x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity")])
+    g["x"], g["y"], g["z"] = rng.uniform(-0.4, 0.4, 60000), rng.uniform(-0.7, 0.7, 60000), 0.74
+    g["opacity"] = 3.0
+    for k in ("f_dc_0", "f_dc_1", "f_dc_2"):
+        g[k] = 1.4  # the white top
+    g["f_dc_0"][np.hypot(g["x"], g["y"] + 0.3) < 0.1] = -1.0  # a coloured spot next to the object: not to be copied
+    foot = np.hypot(g["x"], g["y"] + 0.5) < 0.04
+    g["opacity"][foot] = -3.0  # what no frame saw
+    left = g[:500].copy()
+    left["x"], left["y"], left["z"] = 0.01, -0.5, rng.uniform(0.75, 1.0, 500)
+    out, report = cut(np.concatenate([g, left]), (0.0, -0.5, 0.74), 0.04, 0.26,
+                      {"center_xy_m": [0, 0], "half_xy_m": [0.4, 0.7]}, [(0.2, -0.5, 0.05)])
+    assert not (out["z"] > 0.745).any() and report["dropped"] > 500
+    under = np.hypot(out["x"], out["y"] + 0.5) < 0.04
+    assert 0.8 < under.sum() / foot.sum() < 1.25 and (out["opacity"][under] > 0).all()
+    assert (colours(out[under]) > 0.85).all()
 
 
 def test_kits_picture_and_the_depth_composite_agree_where_the_splat_hides_the_mesh():

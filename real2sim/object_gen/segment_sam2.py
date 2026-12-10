@@ -2,8 +2,8 @@
 2.0) prompted with the object's own 3D points. Runs on a laptop (MPS or CPU).
 
 COLMAP's sparse points (DATA/sparse.npz) above the table and around the point the cameras look at are the object; its
-largest cluster, projected into a frame, gives the box prompt there. segment.py (SAM 3) needs no 3D points, only the
-object's name, but its weights are gated.
+largest cluster, projected into a frame, gives the box prompt there. --at picks another object, as in a room of phone_room.py's.
+segment.py (SAM 3) needs no 3D points, only the object's name, but its weights are gated.
 
 Writes what segment.py writes: DATA/objects/NAME/masks/<image stem>.png and DATA/objects/NAME/masks.json.
 
@@ -25,10 +25,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from objects import largest_cluster  # noqa: E402
 
 
-def object_points(data: Path, look: np.ndarray, radius: float, clearance: float, cell: float = 0.012) -> np.ndarray:
+def object_points(data: Path, look: np.ndarray, radius: float, clearance: float, cell: float = 0.012,
+                  tall: float | None = None) -> np.ndarray:
+    """The largest cluster of sparse points standing on the surface at ``look`` (x, y, the surface's z)."""
     sp = np.load(data / "sparse.npz")
     P = sp["points"].astype(float)[sp["track"] >= 3]
-    near = P[(np.linalg.norm(P[:, :2] - look[:2], axis=1) < radius) & (P[:, 2] > clearance) & (P[:, 2] < 2 * radius)]
+    z = P[:, 2] - look[2]
+    near = P[(np.linalg.norm(P[:, :2] - look[:2], axis=1) < radius) & (z > clearance) & (z < (tall or 2 * radius))]
     if len(near) < 20:
         raise SystemExit(f"{len(near)} sparse points on the object: too few to prompt with")
     return near[largest_cluster(near, cell)]
@@ -44,18 +47,22 @@ def main() -> int:
     ap.add_argument("data", type=Path)
     ap.add_argument("name")
     ap.add_argument("--model", default="facebook/sam2.1-hiera-small")
-    ap.add_argument("--radius", type=float, default=0.12, help="the object lies within this of the look-at point (m)")
+    ap.add_argument("--at", default=None, metavar="X,Y,Z", help="where the object stands, its foot (m); without it, the "
+                    "point the cameras look at, on z = 0")
+    ap.add_argument("--radius", type=float, default=0.12, help="the object lies within this of that point (m)")
+    ap.add_argument("--tall", type=float, default=None, help="and is no higher than this (m; default: 2 x --radius)")
     ap.add_argument("--clearance", type=float, default=0.006, help="its points are this far above the table (m)")
     ap.add_argument("--margin", type=float, default=0.06, help="the box prompt's margin, in box sizes")
     args = ap.parse_args()
     t0 = time.time()
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     model = Sam2Model.from_pretrained(args.model).to(device).eval()
     proc = Sam2Processor.from_pretrained(args.model)
 
     fj = json.loads((args.data / "frames.json").read_text())
     cam = fj["camera"]
-    P = object_points(args.data, np.array(fj["object_point"]), args.radius, args.clearance)
+    look = [float(v) for v in args.at.split(",")] if args.at else [*fj["object_point"][:2], 0.0]
+    P = object_points(args.data, np.array(look), args.radius, args.clearance, tall=args.tall)
     out = args.data / "objects" / args.name / "masks"
     out.mkdir(parents=True, exist_ok=True)
     report = []

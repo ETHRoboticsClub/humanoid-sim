@@ -9,6 +9,7 @@
 #   INIT_PLY             start from these points (thin_map.py's whole-room LiDAR map) instead of the model's points3D
 #   DEPTH_LOSS=1         supervise the rendered depth with the LiDAR: each image's visible points as tracks
 #                        (colmap_bin.py --depth-tracks), gsplat's --depth-loss at its default weight (0.01)
+#   MASKS                DATA/objects: leave the movable objects' pixels out (train_masked.py); GROW_PX their margin
 set -euo pipefail
 : "${DATA:?ingest.py output}" "${OUT:?output folder}"
 STEPS=${STEPS:-30000}
@@ -29,7 +30,9 @@ python3 real2sim/splat/colmap_bin.py "$DATA" "$OUT/scene" --camera-rotation-deg 
 # off by default), every 8th image held out as ingest.py marks it, no viewer (it would keep the job running).
 cd /opt/gsplat/examples
 # shellcheck disable=SC2086
-TQDM_MININTERVAL=30 python3 simple_trainer.py default --data-dir "$OUT/scene" --result-dir "$OUT/gsplat" \
+trainer=simple_trainer.py
+[ -n "${MASKS:-}" ] && trainer=$REPO/real2sim/splat/train_masked.py
+TQDM_MININTERVAL=30 python3 "$trainer" default --data-dir "$OUT/scene" --result-dir "$OUT/gsplat" \
   --data-factor 1 --no-normalize-world-space --test-every 8 --disable-viewer --save-ply \
   --max-steps "$STEPS" --eval-steps $EVAL_STEPS --save-steps "$STEPS" --ply-steps "$STEPS" "${depth[@]}" 2>&1 \
   | tee "$OUT/train.log"

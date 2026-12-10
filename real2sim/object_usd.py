@@ -126,7 +126,8 @@ def main() -> int:
             image.save(texture)
         write_mesh_object(usd, vertices=V, faces=F, uv=uv, texture=texture, pieces=pieces, com_m=obj["com_m"],
                           inertia_per_kg_m2=np.array(obj["inertia_per_kg_m2"]))
-    prop = {k: obj[k] for k in ("name", "size_m", "mass_kg", "mass_source", "friction", "scale_source", "source")}
+    prop = {k: obj[k] for k in ("name", "size_m", "mass_kg", "mass_source", "friction", "position_m", "scale_source",
+                                 "source")}
     prop["usd"] = usd.name
     (args.out / "prop.json").write_text(json.dumps(prop, indent=1) + "\n")
     print(json.dumps({**prop, "faces": len(F), "pieces": len(pieces), "files": sorted(p.name for p in args.out.iterdir())}))

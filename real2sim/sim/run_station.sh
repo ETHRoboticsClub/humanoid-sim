@@ -3,8 +3,10 @@
 # driven hands, the saved scene (build_station.py), N picks each in a fresh process from the saved scene (the reopen
 # test), one rendered pick (head cameras, observers), and the summary.
 #   HANGAR=/data/hangar N=5 OUT=outputs/real2sim bash real2sim/sim/run_station.sh
-# STAGES picks a subset: "asset station picks render summary" (default), and "layers", composite.py's input. OBJECT (a prop.json, object_usd.py) and
-# GRIP (JSON of Grip's fields) put a fitted object on the table instead of the can.
+# STAGES picks a subset: "asset station picks render summary" (default), and "layers", composite.py's input. OBJECT (a
+# prop.json, object_usd.py) and GRIP (JSON of Grip's fields) put a fitted object on the table instead of the can. ROOM, a
+# folder with a phone_room.py room.json and its splat.ply, is picked in instead of the hangar (room_station.py), the
+# robot facing HEADING_DEG.
 set -uo pipefail
 HANGAR=${HANGAR:-/data/hangar}
 OUT=${OUT:-outputs/real2sim}
@@ -16,7 +18,12 @@ has() { [[ " $STAGES " == *" $1 "* ]]; }
 if has asset; then
   humanoid-sim --robot g1_29dof_with_hand_rev_1_0 build-asset | tail -1 || exit 1
 fi
-if has station; then
+if has station && [ -n "${ROOM:-}" ]; then
+  python real2sim/sim/room_station.py --room "$ROOM/room.json" --splat "$ROOM/splat.ply" --object "$OBJECT" \
+    --out "$OUT/station" --heading-deg "${HEADING_DEG:-0}" ${GRIP:+--grip "$GRIP"} > "$OUT/station.log" 2>&1 \
+    || { echo "room_station failed:"; tail -30 "$OUT/station.log"; exit 1; }
+  tail -60 "$OUT/station.log"
+elif has station; then
   python real2sim/sim/build_station.py --hangar "$HANGAR" --out "$OUT/station" ${OBJECT:+--object "$OBJECT"} \
     ${GRIP:+--grip "$GRIP"} > "$OUT/station.log" 2>&1 \
     || { echo "build_station failed:"; tail -30 "$OUT/station.log"; exit 1; }
