@@ -27,6 +27,10 @@ int64[] source_stamp_ns
 # MotorStatusMessage.actual_position / actual_velocity, drive coordinates.
 float64[] position_rad
 float64[] velocity_rad_s
+# The joint-side velocity from the motor encoder through the gear (0x34CA), at
+# motor-encoder resolution where velocity_rad_s (0x606C) moves in whole joint-encoder
+# counts per 0.4 ms. NaN where unavailable.
+float64[] motor_encoder_velocity_rad_s
 # CiA-402 statusword.
 uint16[] status_word
 # The drive's joint torque estimate (0x3672, from motor current; datasheet

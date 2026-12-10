@@ -1,4 +1,6 @@
-"""rosbag2 reader on a bag written here: the capture interface the replay reads."""
+"""rosbag2 reader on bags written here and on a cut of a robot bag: the capture interface the replay reads."""
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -53,7 +55,7 @@ def _write(path, *, plugin="SQLITE3", gains=((320.0, 12.0), (480.0, 9.0)), chang
             return T["msg_ethrc/msg/BodyControlFrame"](
                 header=_header(store, t), body_mode=0, kind=kind, clear_latches=False, robot_id="", authority_runtime_id="",
                 component_session_id="", grant_id="", source_id="", control_scope="body", sequence=1,
-                input_sequence=0, valid_for_ns=0, joint_ids=joints, positions_rad=np.asarray(q, dtype=np.float64),
+                input_sequence=0, joint_ids=joints, positions_rad=np.asarray(q, dtype=np.float64),
                 velocities_rad_s=np.zeros(0), require_exact_positions=False, hold_joint_ids=[], stop_profile_id="")
 
         def gains_msg(t, pairs):
@@ -77,6 +79,7 @@ def _write(path, *, plugin="SQLITE3", gains=((320.0, 12.0), (480.0, 9.0)), chang
                 header=_header(store, t + 1000), device=DRIVES, source_stamp_ns=np.array([t, t - 7], dtype=np.int64),
                 position_rad=q, velocity_rad_s=np.zeros(2), status_word=np.zeros(2, dtype=np.uint16),
                 torque_nm=np.ones(2), current_a=np.zeros(2), motor_position_rad=np.full(2, np.nan),
+                motor_encoder_velocity_rad_s=np.full(2, np.nan),
                 position_demand_rad=q + 0.01, current_demand_a=np.zeros(2))
             w.write(fb, t + 2000, store.serialize_cdr(m, "msg_ethrc/msg/DriveFeedback"))
             if k % 2 == 0:  # repeated feedback: the same source stamp twice
@@ -131,3 +134,22 @@ def test_refuses_changing_gains_and_missing_drives(tmp_path):
         BagCapture(_write(tmp_path / "b"), drives=DRIVES + ["maxonHEJ90R1"]).pdo()
     with pytest.raises(ValueError, match="not a rosbag2"):
         BagCapture(tmp_path)
+
+
+ROBOT_BAG = Path(__file__).parent / "data" / "bag-v1-2026-12-10"
+
+
+def test_decodes_a_robot_bag_at_controls_57ee4b0f1():
+    """0.1 s cut from a V1 hanging timing capture (2026-12-10, Controls 57ee4b0f1), raw CDR bytes unchanged and no
+    message definitions in the bag (Humble sqlite3): the reader decodes it with its msgs/ copies."""
+    cap = BagCapture(ROBOT_BAG)
+    pdo = cap.pdo()
+    assert len(pdo) == 56 and len(pdo["maxonHEJ90L1"].t_ns) == 20
+    fb = cap._messages[FEEDBACK_TOPIC][0]
+    assert len(fb.motor_encoder_velocity_rad_s) == len(fb.device) == 56
+    g = cap.gains()
+    assert (g["maxonHEJ90L1"].stiffness, g["maxonHEJ90L1"].damping) == (197.4, 12.6)
+    assert (g["maxonHEJ50L_ANK1"].stiffness, g["maxonHEJ50L_ANK1"].damping) == (22.1, 1.41)
+    c = cap.commands()
+    assert len(c.t_ns) == 5 and len(c.joints) == 20 and "knee_flexion_l" in c.joints
+    assert len(cap.imu().t_ns) == 40
