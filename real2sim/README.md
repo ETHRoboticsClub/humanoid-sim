@@ -150,9 +150,7 @@ settle it.
 
 ## Not done yet
 
-- B for an object that is not round: the SAM 3D route has only run on the mug. Its mesh was not picked in Isaac, and it
-  comes out grey there: SAM 3D colours the vertices, and `object_usd.py` only carries a texture over. It also has over
-  a million faces, which nothing thins out yet.
+- B for an object that is not round: the SAM 3D route has only run on the mug.
 - Measured sizes and masses: the mug's are assumed. Objects cut out of the room's splat.
 - C on our own scene: the station and pick run on master's hangar splat; the 11-18 room (collision.py's room.usda,
   the splat's USD) is not assembled into a pick scene yet, and the USD was not opened in Kit.
