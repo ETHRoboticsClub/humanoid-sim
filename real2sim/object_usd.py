@@ -93,6 +93,9 @@ def thin(V, F, rgb, faces: int, size: int):
 
 
 def main() -> int:
+    from object_turned import white_balance
+    from PIL import Image
+
     from humanoid_sim.world.mesh_object import write_mesh_object
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -100,6 +103,9 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--faces", type=int, default=20000, help="thin a mesh with coloured vertices to this many")
     ap.add_argument("--texture-px", type=int, default=2048, help="the side of the texture baked from them")
+    ap.add_argument("--white", type=float, default=0.0, metavar="REFLECTANCE",
+                    help="white-balance the texture, as object_fit.py's --white does a turned cup's (which then needs it "
+                         "no more): its brightest 2 %% are something white of this reflectance")
     args = ap.parse_args()
     obj = json.loads((args.fit / "object.json").read_text())
     V, F, uv, image, rgb = load_glb(args.fit / obj["visual"])
@@ -109,6 +115,10 @@ def main() -> int:
         pieces = np.split(f["points"], np.cumsum(f["counts"])[:-1])
     args.out.mkdir(parents=True, exist_ok=True)
     usd = args.out / f"{obj['name']}.usdc"
+    if image is not None and args.white > 0:
+        tex, gains = white_balance(np.asarray(image), args.white)
+        image = Image.fromarray(tex)
+        print(f"white balance: gains {gains} in linear light")
     with tempfile.TemporaryDirectory() as tmp:
         texture = None
         if image is not None:

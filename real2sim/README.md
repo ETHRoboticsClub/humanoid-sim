@@ -110,9 +110,13 @@ built, and needs 27 GB of its memory. Both fits below use SAM 3's masks and the 
 | SAM 3D mesh, only scaled and placed | IoU 0.85 to 0.92 over the three meshes, outline 2.1 to 4.5 px off |
 | SAM 3D mesh, proportions fitted too | IoU 0.957 to 0.964; the one kept (lowest training cost): 0.957 mean, 0.941 min, outline 1.1 px off, 93 x 91 mm across |
 | Rest and tilt (MuJoCo) of the one kept | settles by 0.5 mm and 0.7 deg; tips at 23 to 25 deg |
+| Pick (L4, MJWarp, 5 ms), the grip above | 3 of 3, lifted 19.7 cm and held 2 s; it ends at 11.5 deg |
 
 - One image does not show an object's depth: the three meshes had to be stretched by up to 20 % along an axis, so
   `object_fit.py` fits the proportions from the other views.
+- `object_usd.py` thins the mesh from 1.3 million faces to 20 000 (a 59 MB file to 4 MB) and bakes the vertices' colours
+  into a texture. As filmed, the mug is olive in the hangar; `--white 0.8` takes the room's light out of the texture, but
+  that version was not rendered in Isaac.
 - SAM 3D makes up the sides its image does not show: there the mug's pattern is a guess. `--turned` takes all of it
   from the video. For a round object without a handle `--turned` is the better of the two; SAM 3D is for the others.
 
