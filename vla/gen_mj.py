@@ -40,7 +40,7 @@ PROMPTS = {"pick": ["put the blue bottle in the orange basket", "place the blue 
                            "move the empty basket to the left"]}
 # The ZED (camera.py, the head pitched as set on the robot) must stay clear of the thermos and the hands: an episode that
 # brings either closer is refused, whatever its outcome.
-HEAD_DEG = 20.0
+HEAD_DEG = 0.0  # the head on its measured seat (render.py --head-deg)
 CLEAR_THERMOS_M, CLEAR_HAND_M = 0.20, 0.15
 # A clean pick: the thermos moves at most 3 cm before the lift (the 12-11 batch: 35 of 39 under 2.2 cm, four 3.8-5.2 cm)
 # and tilts at most 25 degrees in the hand.
@@ -159,6 +159,7 @@ def main() -> None:
     from kinematics import Urdf
     from camera import thermos_axis, torso_to_camera
     from plan import plan_episode
+    from scene import draw_objects
 
     urdf_path = desc_dir / f"{ROBOT}_description" / f"{ROBOT}.urdf"
     mjcf = desc_dir / f"{ROBOT}_description" / f"{ROBOT}.xml"
@@ -216,10 +217,8 @@ def main() -> None:
         room_from_robot[:2, 3] = np.array(task["pelvis_xy_m"]) + off
         robot_from_room = np.linalg.inv(room_from_robot)
         placed, draw = {}, {"stance_offset_m": off.round(4).tolist(), "stance_yaw_deg": round(math.degrees(yaw), 2)}
-        for name, spot in task["objects"].items():
+        for name, (xy, a) in draw_objects(cfg, task, rng).items():
             o = cfg["objects"][name]
-            xy = np.array(spot["xy_m"]) + rng.uniform(-1, 1, 2) * np.array(spot["jitter_m"])
-            a = spot.get("yaw_rad", 0.0) + math.radians(rng.uniform(-1, 1) * spot.get("yaw_jitter_deg", 0.0))
             T_room = np.eye(4)
             T_room[:3, :3] = yaw_R(a)
             T_room[:3, 3] = [xy[0], xy[1], cfg["table"]["top_m"] + o["base_above_top_m"] + 0.001]

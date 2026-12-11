@@ -4,8 +4,9 @@ flat Gaussians that sort with the splat's.
 
 Materials as the lab unit looks (Unitree's photos of the G1 with Dex3-1 hands; the MJCF's two greys say nothing of it):
 the Dex3-1 hands black (0), the anodised arm and body shells metallic grey (1), the joints' dark parts (2): the
-MJCF's dark links (pelvis, hip pitch, ankle roll, head) and the wrist's pitch and yaw links, the black ring before the
-hand. What the ZED sees (forearms, wrists, hands) is sampled four times denser than the rest.
+MJCF's dark links (pelvis, hip pitch, ankle roll, head), the waist between pelvis and torso, and the wrist roll motor's
+ribbed ring on the forearm. The wrist's pitch and yaw links, the clevises before the hand, are the arm's grey (v1-v3
+drew them dark). What the camera sees (forearms, wrists, hands) is sampled four times denser than the rest.
 
     python vla/robot_points.py MJCF OUT.npz [--n 700000]
 """
@@ -21,10 +22,13 @@ MATERIALS = ("hand", "metal", "dark")
 DENSE = ("elbow", "wrist", "_hand_")  # the links the ZED sees up close
 
 
+RING_X_M = 0.022  # the wrist roll link's motor ring: its faces this far along the forearm from the joint
+
+
 def material(mesh: str, rgb: np.ndarray) -> int:
     if "_hand_" in mesh:
         return HAND
-    if "wrist_pitch" in mesh or "wrist_yaw" in mesh or rgb.mean() < 0.45:
+    if "waist" in mesh or rgb.mean() < 0.45:
         return DARK
     return METAL
 
@@ -53,7 +57,10 @@ def main() -> None:
         owners.append(np.full(len(f), m.geom_bodyid[gi]))
         mat = m.geom_matid[gi]
         rgb = (m.mat_rgba[mat] if mat >= 0 else m.geom_rgba[gi])[:3]
-        mats.append(np.full(len(f), material(mesh, rgb), np.uint8))
+        face_mat = np.full(len(f), material(mesh, rgb), np.uint8)
+        if "wrist_roll" in mesh:
+            face_mat[v[f].mean(axis=1)[:, 0] < RING_X_M] = DARK
+        mats.append(face_mat)
         dens.append(np.full(len(f), 4.0 if any(k in mesh for k in DENSE) else 1.0))
     T = np.concatenate(tris)
     own, mat, den = np.concatenate(owners), np.concatenate(mats), np.concatenate(dens)

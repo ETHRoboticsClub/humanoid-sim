@@ -1,16 +1,18 @@
-"""The ZED's left eye for gen_mj.py's episodes: the filmed room's splat with the task's objects moved where the physics
-put them (the others taken out, the table under them filled: splat_scene.py), the G1 drawn as small flat Gaussians on its
-visual meshes (robot_points.py) posed from the recorded bodies, seen through the lab unit's ZED Mini (equidistant fisheye,
-its factory calibration, HD720 halved to 640 x 360) on top of the head tilted by the head pitch joint.
+"""The head camera's view for gen_mj.py's episodes: the filmed room's splat with the task's objects moved where the
+physics put them (the others taken out, the table under them filled: splat_scene.py), the G1 drawn as small flat Gaussians
+on its visual meshes (robot_points.py) posed from the recorded bodies, seen through the lab G1's OAK-D W in the crown
+mount SLAM uses (its colour imager, factory calibration, 640 x 400; camera.py) with the head on its measured seat.
+
+v1-v3 used the ZED Mini that the head carried before (equidistant fisheye, 640 x 360) with the head pitched 20 deg down.
 
 The robot's look follows the lab unit (robot_points.py): black Dex3-1 hands, metallic grey arm shells, dark joint
 rings, lit by a key light from above, an ambient term and a soft fill from the camera, with a view-dependent highlight
-(Blinn-Phong) so the metal reads as metal. Randomized per episode, for what the robot will see: the head pitch (around
-the one set on the robot), the camera's place and roll, the image's delay against the joint state (the ZED's latency),
+(Blinn-Phong) so the metal reads as metal. Randomized per episode, for what the robot will see: the head pitch (the
+seat's and the mount's play), the camera's place and roll, the image's delay against the joint state (the camera's latency),
 each material's grey level, sheen and tint, the light, the image's gain, offset and contrast per channel, and noise. Writes ep_NNNNN_ego.mp4 (50 fps) beside each
 episode and ep_NNNNN_render.json (the draw).
 
-    python vla/render.py EPISODE_DIR [EPISODE_DIR ...] [--head-deg 20] [--only-success] [--observer N]
+    python vla/render.py EPISODE_DIR [EPISODE_DIR ...] [--head-deg 0] [--only-success] [--observer N]
 """
 
 from __future__ import annotations
@@ -32,11 +34,15 @@ from camera import rpy, torso_to_camera  # noqa: E402
 D = ss.D
 OWNER = {n: i for i, n in enumerate(ss.NAMES)}
 TASK_OBJECTS = {"pick": ("thermos", "basket"), "push_basket": ("basket",)}
-# the lab unit's left eye (humanoid-sim sensors/rigs.py, SN19945568) at HD720, halved
-FX, FY, CX, CY = 771.4 / 2, 771.14 / 2, 629.115 / 2, 353.0685 / 2
-K4 = np.array([-0.0358597, 0.0185157, -0.00496448, 0.00194007])
-W, H = 640, 360
-UP = 2  # the ZED image is rendered at twice its size and area-averaged down, as the camera halves its HD720 frames
+# The lab G1's head camera, the OAK-D W in the crown mount (SLAM's camera; camera.py): its colour imager at 640 x 400 as
+# Controls' depthai backend streams it (the 1280 x 800 mode resized), with the unit's factory calibration (serial
+# 19443010313B604800, humanoid-sim sensors/rigs.py): OpenCV's rational-polynomial lens, 127 deg across.
+FX, FY, CX, CY = 283.087462, 282.805448, 325.969479, 198.375709
+DIST = np.array([2.8050684928894043, 0.7706795334815979, -0.000120536, -2.0345e-05, 0.01219945028424263,
+                 3.1599576473236084, 1.589902639389038, 0.10351193696260452])  # k1 k2 p1 p2 k3 k4 k5 k6
+W, H = 640, 400
+UP = 2  # rendered at twice its size and area-averaged down, as the camera resizes its 1280 x 800 frames
+FP = 350.0  # the pinhole render's focal length (px): finer than the lens' centre, with its corners (77 deg) in a 4 MP render
 OW, OH = 960, 540  # the observer's videos
 OPTICAL = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])  # optical axes in the camera frame's
 
@@ -48,24 +54,45 @@ def quat_R(q: np.ndarray) -> np.ndarray:
                      np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1)], -2)
 
 
-def fisheye_maps(cw: int, ch: int, f: float, up: int = 1):
-    """For each pixel of the fisheye at up times its size, where it is in a centred pinhole render of focal f and size
-    cw x ch."""
-    import cv2
+def distort(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """OpenCV's rational-polynomial lens: normalized pinhole coordinates to normalized image coordinates."""
+    k1, k2, p1, p2, k3, k4, k5, k6 = DIST
+    r2 = x * x + y * y
+    kr = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+    return x * kr + 2 * p1 * x * y + p2 * (r2 + 2 * x * x), y * kr + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
 
+
+def lens_maps(up: int = UP):
+    """For each pixel of the lens' image at up times its size, where it is in a pinhole render of focal FP, that render's
+    size and its camera matrix: (mx, my, cw, ch, K). The lens is inverted by Newton steps on the radius, then fixed-point steps
+    for its (tiny) tangential terms."""
     u, v = np.meshgrid((np.arange(W * up) + 0.5) / up - 0.5, (np.arange(H * up) + 0.5) / up - 0.5)
-    x, y = (u - CX) / FX, (v - CY) / FY
-    td = np.hypot(x, y)
-    th = td.copy()
-    for _ in range(12):  # theta_d = theta (1 + k1 t^2 + k2 t^4 + k3 t^6 + k4 t^8), solved for theta
-        t2 = th * th
-        fth = th * (1 + K4[0] * t2 + K4[1] * t2**2 + K4[2] * t2**3 + K4[3] * t2**4) - td
-        dfth = 1 + 3 * K4[0] * t2 + 5 * K4[1] * t2**2 + 7 * K4[2] * t2**3 + 9 * K4[3] * t2**4
-        th = th - fth / dfth
-    s = np.where(td > 1e-9, np.tan(th) / np.maximum(td, 1e-9), 1.0)
-    mx = (x * s * f + cw / 2).astype(np.float32)
-    my = (y * s * f + ch / 2).astype(np.float32)
-    return mx, my, cv2
+    xd, yd = (u - CX) / FX, (v - CY) / FY
+    x, y = xd.copy(), yd.copy()
+    for _ in range(4):
+        tx, ty = distort(x, y)
+        ex, ey = xd - (tx - x * _kr(x, y)), yd - (ty - y * _kr(x, y))  # the target with the tangential part taken out
+        rd = np.hypot(ex, ey)
+        r = rd.copy()
+        for _ in range(30):  # r kr(r) = rd, increasing over the image (to 75 deg at the corners)
+            g = r * _kr_r(r) - rd
+            h = 1e-6
+            r = np.maximum(r - g / (((r + h) * _kr_r(r + h) - r * _kr_r(r)) / h), 0.0)
+        s = np.where(rd > 1e-12, r / np.maximum(rd, 1e-12), 1.0)
+        x, y = ex * s, ey * s
+    (cw, cx), (ch, cy) = ((int(math.ceil((c.max() - c.min()) * FP)) + 8, 4.0 - c.min() * FP) for c in (x, y))
+    K = np.array([[FP, 0, cx], [0, FP, cy], [0, 0, 1.0]])
+    return (x * FP + cx).astype(np.float32), (y * FP + cy).astype(np.float32), cw, ch, K
+
+
+def _kr_r(r: np.ndarray) -> np.ndarray:
+    k1, k2, _, _, k3, k4, k5, k6 = DIST
+    r2 = r * r
+    return (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+
+
+def _kr(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    return _kr_r(np.hypot(x, y))
 
 
 # The materials' ranges (albedo, highlight strength, shininess) around the lab unit's look; LOOK_MID is their middle,
@@ -141,16 +168,14 @@ class ZedView:
         self.urdf = assets / "g1.urdf"
         self.scene = ss.Scene()
         self.robot = Robot(assets / "robot_points.npz")
-        f = FX * UP
-        self.cw, self.ch = 1120 * UP, 760 * UP
-        self.mx, self.my, _ = fisheye_maps(self.cw, self.ch, f, UP)
-        self.Kc = torch.tensor([[f, 0, self.cw / 2], [0, f, self.ch / 2], [0, 0, 1]], device=D, dtype=torch.float32)
+        self.mx, self.my, self.cw, self.ch, K = lens_maps()
+        self.Kc = torch.tensor(K, device=D, dtype=torch.float32)
         self.Ko = ss.cam(OW, OH, 62)
         self._sel = {}
 
     def frame(self, bodies: np.ndarray, body_names: list, objects: dict, rfr: np.ndarray, task: str, head_rad: float,
               look: dict | None = None, observer: bool = False) -> np.ndarray:
-        """bodies [nb, 7] (pos, wxyz; robot frame), objects name -> [7]; uint8 [360, 640, 3] RGB."""
+        """bodies [nb, 7] (pos, wxyz; robot frame), objects name -> [7]; uint8 [400, 640, 3] RGB."""
         look = look or {}
         key = tuple(body_names)
         if key not in self._sel:
@@ -198,8 +223,8 @@ class ZedView:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("dirs", nargs="+", type=Path)
-    p.add_argument("--head-deg", type=float, default=20.0)
-    p.add_argument("--head-jitter-deg", type=float, default=3.0)
+    p.add_argument("--head-deg", type=float, default=0.0, help="the head's seat pitch (0: as the mount was measured)")
+    p.add_argument("--head-jitter-deg", type=float, default=4.0, help="the seat's and the camera mount's play")
     p.add_argument("--assets", type=Path, default=HERE / "assets")
     p.add_argument("--only-success", action="store_true")
     p.add_argument("--observer", type=int, default=0, help="episodes that also get a third-person video")
@@ -207,6 +232,8 @@ def main() -> None:
     p.add_argument("--stride", type=int, default=2, help="render every stride-th tick, each frame held for stride ticks "
                    "(2: 25 Hz images, the ZED gives 30)")
     p.add_argument("--shard", default="0/1", help="i/n: this process renders every n-th episode from the i-th")
+    p.add_argument("--reverse", action="store_true",
+                   help="last episode first: a second node takes a shard from its end (episodes rendered are skipped)")
     a = p.parse_args()
     import cv2
     import imageio.v2 as imageio
@@ -215,13 +242,11 @@ def main() -> None:
     urdf = a.assets / "g1.urdf"
     scene = ss.Scene()
     robot = Robot(a.assets / "robot_points.npz")
-    f = FX * UP
-    cw, ch = 1120 * UP, 760 * UP
-    mx, my, _ = fisheye_maps(cw, ch, f, UP)
-    Kc = torch.tensor([[f, 0, cw / 2], [0, f, ch / 2], [0, 0, 1]], device=D, dtype=torch.float32)
+    mx, my, cw, ch, K = lens_maps()
+    Kc = torch.tensor(K, device=D, dtype=torch.float32)
     eps = sorted(e for d in a.dirs for e in d.rglob("ep_*.json") if not e.name.endswith("_render.json"))
     si, sn = (int(v) for v in a.shard.split("/"))
-    eps = eps[si::sn]
+    eps = eps[si::sn][::-1] if a.reverse else eps[si::sn]
     done = 0
     for epj in eps:
         m = json.loads(epj.read_text())
@@ -234,9 +259,9 @@ def main() -> None:
         d = np.load(epj.with_suffix(".npz"))
         rng = np.random.default_rng(abs(hash((str(epj), "render"))) % 2**32)
         head = math.radians(a.head_deg + rng.uniform(-a.head_jitter_deg, a.head_jitter_deg))
-        cam_roll = math.radians(rng.uniform(-1.0, 1.0))
+        cam_roll = math.radians(rng.uniform(-2.0, 2.0))  # the mount's roll play
         cam_shift = rng.normal(0.0, 0.004, 3)
-        delay = int(rng.integers(2, 6))  # ticks of 20 ms: the ZED's 67-100 ms
+        delay = int(rng.integers(1, 4))  # ticks of 20 ms: the OAK's 8-25 ms to the host, and the bridge's own
         gain = rng.uniform(0.92, 1.08, 3)
         offset = rng.uniform(-0.03, 0.03, 3)
         contrast = rng.uniform(0.9, 1.1)

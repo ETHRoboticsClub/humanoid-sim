@@ -40,8 +40,8 @@ def main() -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--seconds", type=float, default=18.0)
     p.add_argument("--latency-ticks", type=int, default=8, help="the call's round trip, in 20 ms frames")
-    p.add_argument("--image-delay-ticks", type=int, default=4)
-    p.add_argument("--head-deg", type=float, default=20.0)
+    p.add_argument("--image-delay-ticks", type=int, default=2)
+    p.add_argument("--head-deg", type=float, default=0.0)
     p.add_argument("--video", type=int, default=0)
     p.add_argument("--walk", action="store_true", help="start 0.6-1.0 m back from the stance, turned (gen_mj.py --walk)")
     p.add_argument("--hand-state", choices=("dataset", "wire"), default="dataset",
@@ -82,6 +82,7 @@ def main() -> None:
     from ethrc_policy_core.sonic import motion as motions
     from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime, Source
     from camera import thermos_axis, torso_to_camera
+    from scene import draw_objects
     from gen_mj import CLEAR_HAND_M, CLEAR_THERMOS_M, HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
     desc_dir = Path(args.desc)
@@ -133,10 +134,8 @@ def main() -> None:
         rfr[:2, 3] = np.array(task["pelvis_xy_m"]) + off
         robot_from_room = np.linalg.inv(rfr)
         placed = {}
-        for name, spot in task["objects"].items():
+        for name, (xy, a) in draw_objects(cfg, task, rng).items():
             o = cfg["objects"][name]
-            xy = np.array(spot["xy_m"]) + rng.uniform(-1, 1, 2) * np.array(spot["jitter_m"])
-            a = spot.get("yaw_rad", 0.0) + math.radians(rng.uniform(-1, 1) * spot.get("yaw_jitter_deg", 0.0))
             T = np.eye(4)
             T[:3, :3] = yaw_R(a)
             T[:3, 3] = [xy[0], xy[1], cfg["table"]["top_m"] + o["base_above_top_m"] + 0.001]

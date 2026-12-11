@@ -3,7 +3,8 @@
 real POSE-mode recordings, for Isaac-GR00T's unitree_g1_sonic embodiment (ego_view; leg/waist/arm/hand state and
 projected gravity; SONIC motion token and Dex3 hand joints as actions), the robot's GR00T bridge's contract.
 
-The ego view is the ZED's left eye at 640 x 360 (render.py), not upstream's 480 x 640: the feature says so. Sim fields
+The ego view is the head camera's colour image at 640 x 400 (render.py; v1-v3: the ZED's 640 x 360), not upstream's
+480 x 640: the feature says so. Sim fields
 with no teleop source are filled as the exporter fills a missing stream (zero SMPL, identity body quaternion).
 
     python vla/convert.py RUN_DIR [RUN_DIR ...] --out OUT_DATASET --wbc ~/wbc [--all]
@@ -39,7 +40,7 @@ def main() -> None:
 
     rm = get_g1_robot_model()
     features = get_features_sonic_vla(rm)
-    features["observation.images.ego_view"]["shape"] = [360, 640, 3]
+    features["observation.images.ego_view"]["shape"] = [400, 640, 3]
     modality = get_modality_config_sonic_vla(rm)
     info = rm.supplemental_info
     metas = [m for r in args.raw for m in sorted(Path(r).rglob("ep_*.json"))

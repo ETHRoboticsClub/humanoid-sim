@@ -1,5 +1,6 @@
-"""The ZED's pose on the G1 (pure numpy, for gen_mj.py, eval_mj.py and render.py): the left eye's frame in torso_link's,
-from the description's head pitch joint and camera mount joints (humanoid-urdf), with the head pitched by a given angle.
+"""The head camera's pose on the G1 (pure numpy, for gen_mj.py, eval_mj.py and render.py): the OAK-D W's colour imager
+in torso_link's frame, from the description's head pitch joint and camera mount joints (humanoid-urdf camera0, the crown
+mount SLAM uses), with the head pitched by a given angle.
 """
 
 from __future__ import annotations
@@ -32,13 +33,22 @@ def joint_T(urdf: Path, name: str) -> np.ndarray:
 HEAD_SEAT = np.array([0.0039635, 0.0, 0.281])
 
 
+# camera0_camera is the OAK-D W's left mono; its colour imager (CAM_A, what the GR00T bridge sends) sits 37.65 mm to the
+# right, by the unit's calibration (serial 19443010313B604800, the lab G1's camera0; humanoid-sim sensors/rigs.py), in
+# camera0_camera's axes (x forward, y left, z up).
+RGB_IN_CAMERA0 = np.array([0.000407, -0.037651, -0.000131])
+
+
 def torso_to_camera(urdf: Path, head_rad: float) -> np.ndarray:
-    """camera0_camera in torso_link's frame with the head pitched by head_rad about its seat (the camera mount's joints at
-    zero); at zero it is the description's mount."""
+    """The colour imager in torso_link's frame (x forward, y left, z up) with the head pitched by head_rad about its seat
+    (the camera mount's joints at zero); at zero it is the description's mount, 18 deg down from the head."""
     turn = np.eye(4)
     turn[:3, :3] = rpy(0.0, head_rad, 0.0)
     turn[:3, 3] = HEAD_SEAT - turn[:3, :3] @ HEAD_SEAT
-    return turn @ joint_T(urdf, "head_pitch_joint") @ joint_T(urdf, "camera0_pitch_joint") @ joint_T(urdf, "camera0_roll_joint")
+    rgb = np.eye(4)
+    rgb[:3, 3] = RGB_IN_CAMERA0
+    return (turn @ joint_T(urdf, "head_pitch_joint") @ joint_T(urdf, "camera0_pitch_joint")
+            @ joint_T(urdf, "camera0_roll_joint") @ rgb)
 
 
 def thermos_axis(pose: np.ndarray, height: float, n: int = 8) -> np.ndarray:

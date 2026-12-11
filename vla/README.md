@@ -9,8 +9,8 @@ Tasks at the hangar table filmed by phone (`real2sim/phone_room.py`, results/rea
 
 | Task | Prompt (one of three) | Scene |
 |---|---|---|
-| pick | put the blue bottle in the orange basket | thermos 0.50 m in front of the pelvis, basket to its left |
-| push_basket | push the basket to the left | the empty basket 0.46 m in front (the table's edge 0.22 m), pushed 9-14 cm left by its right wall, the palm open |
+| pick | put the blue bottle in the orange basket | the table's edge 0.37 m ahead of the pelvis, the thermos 0.51 m ahead in front of the right shoulder, the basket 28 cm to its left |
+| push_basket | push the basket to the left | the empty basket lengthwise 0.58 m ahead, pushed 6+ cm left by the near half of its right wall, the palm open |
 | pick, walking up | as pick | the robot starts 0.6-1.0 m back, up to 0.2 m aside and 15 deg turned, walks to the table |
 
 ## Pipeline
@@ -19,31 +19,40 @@ Tasks at the hangar table filmed by phone (`real2sim/phone_room.py`, results/rea
 |---|---|---|
 | Scene | `make_assets.py`: table, wall and objects' collision from the filmed room | laptop |
 | Physics | `gen_mj.py` (`plan.py`, `run_batch.sh`): Controls' MuJoCo G1 (ethrc_sim UnitreePlant) at 5 ms with SONIC (gear-sonic-v1.1, Controls' SonicRuntime) tracking scripted references | CPU (one SONIC thread per episode, ~2 GB each) |
-| Render | `render.py` (`splat_scene.py`, `robot_points.py`): the ZED's left eye, 640 x 360 fisheye, from the room's splat with the objects moved and the robot drawn as surface Gaussians | GPU, the gsplat image (`real2sim/splat/Dockerfile`) |
+| Render | `render.py` (`splat_scene.py`, `robot_points.py`): the head camera, the OAK-D W's colour imager in the crown mount (640 x 400, 129 x 81 deg, the unit's calibration; v1-v3: the ZED Mini's left eye, 640 x 360), from the room's splat with the objects moved and the robot drawn as surface Gaussians, 25 frames a second | GPU, the gsplat image (`real2sim/splat/Dockerfile`) |
 | Dataset | `convert.py`: LeRobot v2.1 through GEAR-SONIC's exporter | CPU |
 | Fine-tune | `finetune.sh`: GR00T N1.7-3B at Isaac-GR00T 708617f (the commit Controls' wire is written against) | L40S (an L4 runs out of memory) |
 | Evaluate | `eval_mj.py` + `render_server.py` (`eval_node.sh`): the policy in the loop through Controls' GR00T wire, at 2.5 Hz with latency | GPU |
 
 Nodes: `sky/node.sky.yaml` (CPU), `sky/gpu.sky.yaml` (renders, GR00T), then `gpu_setup.sh` as a job with the
-GH_TOKEN and HF_TOKEN secrets.
+GH_TOKEN and HF_TOKEN secrets. `assets/robot_points.npz` (not in git) comes from `robot_points.py` on the description's
+MJCF (humanoid-urdf at gpu_setup.sh's pin). A second GPU node can take shards from their ends (`render.py --reverse`):
+each node skips the episodes whose video is already there.
 
-What each episode randomizes:
-- **Stance:** ±4 cm and ±5 deg (walking: wherever the walk stops, within 6 cm and 5 deg).
-- **Objects:** places ±3-4 cm, basket turned ±8 deg.
+What each episode randomizes (from the run after v3; v3's in brackets):
+- **Stance:** ±3 cm forward and back, ±6 cm aside, ±6 deg [±2 cm, ±4 cm, ±3 deg] (walking: wherever the walk stops,
+  within 6 cm and 5 deg). Wider and the arm cannot reach: the plans accept 75 % of the picks and 62 % of the pushes
+  drawn [~90 %, ~75 %].
+- **Objects:** thermos ±4 cm, basket ±3 cm and ±12 deg; pushed basket ±2.5 / ±4 cm and ±10 deg [±3, ±2, ±1.5 / 2.5 cm,
+  ±8 deg]. The thermos is drawn again while it would stand within 3 cm of the basket's rim (`scene.py`).
 - **Physics:** mass and friction (the thermos is empty: 0.22-0.38 kg). Contact uses MuJoCo's elliptic friction cone with
   impratio 10: under the default pyramidal cone a squeezed thermos creeps out of the fingers.
 - **Grasp:** half the picks arrive up to 3 cm off the thermos and correct on the way down, so the data shows the
   correction a policy needs.
 - **Grip:** height, yaw and pitch.
 - **Timing:** phase durations.
-- **Camera:** head pitch 20 ±3 deg, ZED roll ±1 deg and place ±4 mm, the image 40-100 ms older than the joint state (the ZED's latency).
+- **Camera:** the head on its measured seat ±4 deg (the seat's and the mount's play), roll ±2 deg, place ±4 mm, the
+  image 20-60 ms older than the joint state [the ZED with the head pitched 20 ±3 deg down, roll ±1 deg, 40-100 ms].
 - **Look:** the robot as the lab's G1 looks (Unitree's photos): matte black Dex3 hands, silver-grey anodised arms and
-  torso with highlights, dark wrist and elbow caps; their shades, the highlights and the light are randomized, as are
-  image gain, offset, contrast and noise. GR00T adds its own colour jitter in training.
+  torso with highlights, the wrist's clevises grey, the wrist roll motor's ring, the waist, pelvis, hip pitch, feet
+  and head dark [v1-v3: wrist pitch and yaw links dark, waist grey]; their shades, the highlights and the light are
+  randomized, as are image gain, offset, contrast and noise. GR00T adds its own colour jitter in training.
 
-What a demonstration must pass to be kept: the task's own check; the thermos never within 20 cm of the ZED and the
+What a demonstration must pass to be kept: the task's own check; the thermos never within 20 cm of the camera and the
 hands never within 15 cm; the thermos moved at most 3 cm by the closing fingers and tilted at most 25 deg in the hand;
-no fall. The basket push must move the basket 6+ cm left, upright, at most 8 cm forward or back.
+no fall; and no contact but the feet on the floor and the right hand on the task's object (any penetration of the
+table, its legs, the wall, the other object or the robot itself rejects the episode; since v3). The basket push must
+move the basket 6+ cm left, upright, at most 8 cm forward or back.
 
 ## Findings on the way
 
@@ -67,6 +76,24 @@ no fall. The basket push must move the basket 6+ cm left, upright, at most 8 cm 
 - v1's scripted pick succeeded 62 % of the time: 88 of 395 thermoses slipped out at the lift (pyramidal friction), the
   closing fingers shoved the thermos ~3 cm, and the open hand retreated up towards the ZED (13 cm from it). v2 uses the
   elliptic cone, drives the fingers to their joint limits, retreats the open hand to the right, and filters as above.
+
+- v2's demonstrations touched the table in every episode: the stance put the table's edge 0.30 m ahead of the pelvis
+  (0.22 m for the push), and SONIC's standing fingertips reach 0.345 m at the height of its underside, so the index
+  finger rested on the top (8 mm deep, 13 of 13 picks checked) and the push wrists lay on it. The settle phase also
+  swung the arm to the pre-grasp and back in its first 0.6 s (a jerk at every start), and the left hand brushed the
+  hip and the table. v3 stands 0.36 m back, relaxes both arms out and down, plays the settle in joint space, and
+  rejects any contact (above). The first v3 pushes still touched the table's edge on the way out or home (80 of 158):
+  the hand now rises behind the edge before it comes forward, fingers down, and crosses it 18 cm up.
+- v3's motion: the waist may not lean back (it leant 12-20 deg, the camera on the wall, on the way to and from the
+  table); lift, carry and lower are one motion, carried 3-4.5 cm over the rim and let go 5-7 cm below it (about 15 cm
+  of drop instead of 25) over the basket's nearest quarter; the waist turns 9-25 deg instead of 30; the thermos tilts
+  13 deg in the hand (median) instead of 15.
+- Frame rates: the robot's camera gives 30 Hz; the policy is given one image per query, 2.5 times a second, as the
+  bridge queries it, and returns 40 frames (0.8 s) at 50 Hz. The training videos had a frame every 3 ticks (16.7 Hz),
+  now every 2 (25 Hz); the review videos played 3x too fast (observer) or at 10 fps with the camera pane changing at
+  2.5 Hz (evaluation); both are now real time at 25 fps, the frames the policy got marked green.
+- The OAK-D W sees 129 x 81 deg: with the head upright the thermos stays in view through the carry, but the top third
+  of the image is above what the phone filmed (black, with stray Gaussians), where the robot will see the room.
 
 ## Results, v1 (2026-12-11, glue push, before the fixes above)
 
@@ -99,14 +126,30 @@ token stream through SONIC's latent input reproduces the episode to 1-3 deg, so 
 Checkpoints, datasets, raw episodes and evaluation videos: `s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-11/`
 (`ckpt/pickpush/pickpush`, `ckpt/walkft/walkft/checkpoint-2000`, `ds/{pick,push,walk}`, `data/`, `eval/`).
 
+## Results, v2, v2.1, v3 (2026-12-11, basket push)
+
+Same model and evaluation as v1 (GR00T N1.7-3B from its base, pick + push, 6000 steps at batch 32; 20 episodes per task,
+seeds never trained on, no pushes, the objects and stance drawn as in training).
+
+| Data | Code | Pick: thermos in the basket | Basket pushed 6+ cm left |
+|---|---|---|---|
+| v2: ~200 per task | eaccd80 | 15 / 20 | 5 / 20 |
+| v2.1: v2's picks, the pushes made again | eaccd80 | 16 / 20 | 10 / 20 |
+| v3: 185 picks, 200 pushes, contact-clean | dec2c32 | V3_PICK | V3_PUSH |
+
+v3's picks were planned with the straight reach of dec2c32's parent (the hand rising and coming forward together); its
+pushes with dec2c32's (rising first). Datasets, checkpoints, episodes, renders and evaluation videos:
+`s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-11/{v2,v3}/` (`data`, `ds`, `ckpt`, `eval`).
+
 ## Deploying
 
 - **Wire fix first:** Controls #596 must be merged first. Before it, the robot's bridge sends the hand state in another order than every unitree_g1_sonic dataset has.
 
-- **Camera:** `ETHRC_CAMERA_ZED_LEFT_COLOR=1` in the G1's unit env. The bridge needs a colour stream; humanoid-sim #195 does the same in the sim.
-- **Head:** lock the head at 20 deg down.
-- **Placement:** stand the robot ~0.30 m from the table's edge for the pick, ~0.22 m for the basket push, with the
-  objects as in the table above.
+- **Camera:** v1-v3 are trained on the ZED Mini's left eye in colour (`ETHRC_CAMERA_ZED_LEFT_COLOR=1`) with the head
+  pitched 20 deg down; the head now carries the OAK-D W in the crown mount (humanoid-urdf camera0, the camera SLAM
+  uses), which the run after v3 is rendered for: its colour stream as the bridge's `camera/head`, the head on its seat.
+- **Placement:** stand the robot with the table's edge 0.36-0.37 m ahead of the pelvis (nearer, the standing fingertips
+  rest on the table), the objects as in the table above.
 - **SONIC bundle:** `gear-sonic-v1.1`, latent space `sonic.nvidia.com/v1.1`. The tokens are that decoder's; the low-latency bundle has another space.
 - **Server:** run the checkpoint with Isaac-GR00T's `run_gr00t_server.py --embodiment-tag UNITREE_G1_SONIC` on a GPU reachable from the robot.
 - **Registration:** register it as a `gr00t/v1` task policy and start it with RUN_TASK_POLICY over the running SONIC operation.
