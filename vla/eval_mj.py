@@ -40,6 +40,14 @@ def main() -> None:
     p.add_argument("--image-delay-ticks", type=int, default=4)
     p.add_argument("--head-deg", type=float, default=20.0)
     p.add_argument("--video", type=int, default=0)
+    p.add_argument("--walk", action="store_true", help="start 0.6-1.0 m back from the stance, turned (gen_mj.py --walk)")
+    p.add_argument("--hand-state", choices=("dataset", "wire"), default="dataset",
+                   help="the hands' state columns: as GEAR-SONIC's exporter writes them (index, middle, thumb: what the "
+                        "model was trained on, and the wire's order from Controls #596) or as Controls' wire packed them "
+                        "before it (thumb, middle, index)")
+    p.add_argument("--start", choices=("defaults", "planner"), default="defaults",
+                   help="how SONIC holds the robot before the policy starts: its default pose as a still reference (as "
+                        "gen_mj.py's episodes start), or the planner's idle stand (as the robot stands before a task)")
     p.add_argument("--controls", default=os.path.expanduser("~/controls/ros2_ws/src"))
     p.add_argument("--bundle", default=os.path.expanduser("~/sonic/gear-sonic-v1.1"))
     p.add_argument("--desc", default=os.path.expanduser(f"~/humanoid-urdf/{ROBOT}"))
@@ -68,7 +76,8 @@ def main() -> None:
     from ethrc_gr00t_wire import embodiments
     from ethrc_gr00t_wire.client import Endpoint, Gr00tClient
     from ethrc_policy_core.robot_state import RobotState
-    from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime
+    from ethrc_policy_core.sonic import motion as motions
+    from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime, Source
     from gen_mj import HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
     desc_dir = Path(args.desc)
@@ -112,6 +121,8 @@ def main() -> None:
         task = cfg["tasks"][args.task]
         yaw = math.radians(rng.uniform(-st["yaw_deg"], st["yaw_deg"]))
         off = np.array([rng.uniform(-st["x_m"], st["x_m"]), rng.uniform(-st["y_m"], st["y_m"])])
+        if args.walk:
+            yaw, off = 0.0, np.zeros(2)
         rfr = np.eye(4)
         rfr[:3, :3] = yaw_R(st["heading_rad"] + yaw)
         rfr[:2, 3] = np.array(task["pelvis_xy_m"]) + off
@@ -156,6 +167,10 @@ def main() -> None:
         oid = {n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) for n in placed}
         mujoco.mj_resetData(model, data)
         plant.pose(defaults)
+        if args.walk:
+            back, side, turn = rng.uniform(0.6, 1.0), rng.uniform(-0.2, 0.2), math.radians(rng.uniform(-15.0, 15.0))
+            data.qpos[0:2] = [-back, side]
+            data.qpos[3:7] = [math.cos(turn / 2), 0.0, 0.0, math.sin(turn / 2)]
         plant.lift(0.0)
         mujoco.mj_forward(model, data)
         target = np.array([defaults[n] for n in names])
@@ -191,11 +206,25 @@ def main() -> None:
             t_ns = int(tick * 1e9 / HZ)
             hist.append((np.c_[data.xpos[rb], data.xquat[rb]].copy(),
                          {n: np.r_[data.xpos[oid[n]], data.xquat[oid[n]]].copy() for n in placed}))
-            if tick < idle_ticks:  # standing on SONIC's planner before the task starts, as on the robot
+            if tick < idle_ticks and args.start == "planner":  # SONIC's planner stands the robot, as on the robot
                 seq += 1
                 runtime.set_reference(Reference(seq, 10**18, PlannerInput("idle", 0.0)))
                 if tick % planner_every == 0:
                     runtime.planner_tick()
+            elif tick < idle_ticks:  # SONIC holds its default pose, as gen_mj.py's episodes start
+                if tick == 0:
+                    pos = np.tile([defaults[n] for n in names], (idle_ticks + 60, 1))
+                    m = motions.Motion(pos, np.zeros_like(pos), np.tile([0.0, 0.0, 0.75], (len(pos), 1)),
+                                       np.tile([1.0, 0.0, 0.0, 0.0], (len(pos), 1)), name="still")
+                    with runtime._lock:
+                        runtime._source = Source.PLANNER
+                        runtime._seed = None
+                        runtime._pending = (m, 0)
+                        runtime._plan = motions.Motion.empty(len(names), "planner")
+                        runtime._motion = motions.Motion.empty(len(names))
+                        runtime._request_mode = "scripted"
+                        runtime._command_mode_id = runtime._mode_ids["joints"]
+                        runtime._reinitialize_heading = True
             elif (tick - idle_ticks) % int(HZ / 2.5) == 0:
                 k_img = max(tick - args.image_delay_ticks, 0)
                 img = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
@@ -207,7 +236,12 @@ def main() -> None:
                 stt = state(t_ns)
                 state_msg = {}
                 for g in layout.state_groups:
-                    vals = [data.qpos[motors[j].qpos] if j in motors else data.qpos[hand_q[j]] for j in g.joint_ids]
+                    ids = list(g.joint_ids)
+                    if args.hand_state == "dataset" and g.key.endswith("_hand"):
+                        side = g.key.split("_")[0]
+                        ids = [f"{side}_hand_{f}_joint" for f in ("index_0", "index_1", "middle_0", "middle_1",
+                                                                   "thumb_0", "thumb_1", "thumb_2")]
+                    vals = [data.qpos[motors[j].qpos] if j in motors else data.qpos[hand_q[j]] for j in ids]
                     state_msg[g.key] = np.asarray(vals, dtype=np.float32).reshape(1, 1, -1)
                 if layout.projected_gravity_key:
                     w, x, y, z = stt.base_quat

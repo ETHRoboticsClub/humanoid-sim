@@ -36,6 +36,7 @@ uv pip install -q -p "$HOME/exp/bin/python" \
   "datasets==3.6.0" pin "av>=14.2" opencv-python-headless imageio imageio-ffmpeg scipy msgpack msgpack-numpy tyro
 uv pip install -q -p "$HOME/exp/bin/python" --no-deps -e "$HOME/wbc/gear_sonic"
 "$HOME/exp/bin/python" -c "from gear_sonic.data.exporter import Gr00tDataExporter; print('SETUP exporter ok')"
+[ -n "${SKIP_GR00T:-}" ] && exit 0
 # GR00T, and the node's HF login for its gated backbone (GR00T asks the Hub about it at every load)
 mkdir -p "$HOME/.cache/huggingface" && (umask 077; printf %s "$HF_TOKEN" > "$HOME/.cache/huggingface/token")
 G=$HOME/Isaac-GR00T

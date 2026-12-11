@@ -47,9 +47,30 @@ What each episode randomizes:
 - The ZED looks 18 deg down from the crown and sees 53 deg vertically: with the head joint at its 20 deg limit, objects
   must be ~0.5 m out to be in view at the grasp. Tilting the camera itself ~15 deg more would quadruple the margins.
 
-## Results
+## Results (2026-12-11)
 
-(filled in after the evaluation)
+**Data:**
+- Pick: 251 episodes of 406 attempts (62 %).
+- Push: 248 of 300 (83 %).
+- Walk-up pick: 77 of 256 (30 %; misses are mostly stops too far for the reach, or a dropped thermos).
+
+No falls in any of them.
+
+**Policy:** GR00T N1.7-3B fine-tuned on pick + push for 6000 steps at batch 32 on one L40S (82 min, loss 1.32 to 0.05). Closed loop in `eval_mj.py`, through Controls' GR00T wire with the hand state as the exporter writes it (Controls #596). Seeds 9000+, never trained on.
+
+| Task | Success | Partial |
+|---|---|---|
+| thermos into the basket | 2 / 10 | lifted it 7 / 10 |
+| glue pushed 4+ cm left | 4 / 10 | glue moved 8 / 10 |
+
+With the wire's old hand-state order (thumb, middle, index) the same model scored 0 / 30. It got the finger readings
+shuffled, and its first reach collapsed (open-loop token error 0.15 against 0.02-0.08 otherwise). Replaying a recorded
+token stream through SONIC's latent input reproduces the episode to 1-3 deg, so the deployment path itself is sound.
+
+**Known limits:**
+- **Push camera view:** in the glue push the ZED sees almost none of the near table, so the glue is mostly out of view and the policy pushes largely blind. Put the glue ~0.55 m out, or tilt the camera more.
+- **Fill patches:** where hidden objects stood in the splat there are pale patches, visible in the push view.
+- **Robot colours:** the robot's look is randomized, not yet matched to ZED frames of the real arms.
 
 ## Deploying
 

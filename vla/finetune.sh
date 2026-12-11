@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # GR00T N1.7 fine-tuned on a dataset of convert.py, for the robot's unitree_g1_sonic contract (motion tokens + Dex3).
 #   DATA=~/ds/thermos STEPS=6000 BATCH=32 OUT=~/ckpt/thermos NAME=thermos bash vla/finetune.sh
+# BASE: a checkpoint to continue from (default: the released GR00T N1.7-3B). DATA may name several datasets, ':'-separated.
 set -uo pipefail
 G=$HOME/Isaac-GR00T
 DATA=${DATA:?}; OUT=${OUT:?}; NAME=${NAME:-vla}; STEPS=${STEPS:-6000}; BATCH=${BATCH:-32}
@@ -10,6 +11,6 @@ export PATH="$HOME/.local/bin:$PATH" PYTHONUNBUFFERED=1
 cd "$G"
 [ -f "$DATA/meta/stats.json" ] || uv run python gr00t/data/stats.py --dataset-path "$DATA" --embodiment-tag unitree_g1_sonic
 NUM_GPUS=1 MAX_STEPS=$STEPS SAVE_STEPS=${SAVE_STEPS:-$((STEPS / 2))} USE_WANDB=0 GLOBAL_BATCH_SIZE=$BATCH \
-  DATALOADER_NUM_WORKERS=${WORKERS:-6} uv run bash examples/finetune.sh --base-model-path nvidia/GR00T-N1.7-3B \
+  DATALOADER_NUM_WORKERS=${WORKERS:-6} uv run bash examples/finetune.sh --base-model-path "${BASE:-nvidia/GR00T-N1.7-3B}" \
   --dataset-path "$DATA" --embodiment-tag UNITREE_G1_SONIC --output-dir "$OUT" --experiment-name "$NAME" \
   --save-only-model
