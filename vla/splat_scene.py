@@ -90,10 +90,34 @@ class Scene:
         s.P,s.op,s.S=t(g[:,:3]),torch.sigmoid(t(g[:,51])),torch.exp(t(g[:,52:55])); s.q=torch.nn.functional.normalize(t(g[:,55:59]),dim=1)
         s.sh=torch.cat([t(g[:,3:6])[:,None],t(g[:,6:51]).reshape(-1,3,15).transpose(1,2)],1); s.own=torch.tensor(own,device=D,dtype=torch.long); s.patch=torch.tensor(patch,device=D); s.hull=hull; s.n=len(g); s.az=torch.tensor(AZ>0,device=D)
         s.c0=torch.stack([s.P[s.own==i].mean(0) if i else torch.zeros(3,device=D) for i in range(len(NAMES))])
+        # contact shadows: the table's surface Gaussians, and each thing's lowest centimetre and a half (its footprint)
+        h=s.P[:,2]-TOP; s.tbl=torch.nonzero((s.own==0)&(h.abs()<.012)&(s.P[:,0].abs()<.41)&(s.P[:,1].abs()<.71)).squeeze(1); s.foot={}
+        gen=torch.Generator(device=D).manual_seed(0)
+        for i in range(1,len(NAMES)):
+            k=torch.nonzero((s.own==i)&(s.op>.3)).squeeze(1)
+            if len(k)==0: continue
+            z=s.P[k,2]; low=k[z<torch.quantile(z,.005)+.015]
+            s.foot[i]=s.P[low[torch.randperm(len(low),generator=gen,device=D)[:600]]]
     def sh_rgb(s,dirs,sh=None):
         return (spherical_harmonics(3,dirs,s.sh if sh is None else sh)+.5).clamp(0,1)
-    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED'):
-        """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood)."""
+    def shadow(s,R,t,hide):
+        """How much light reaches each table Gaussian (s.tbl) past the things' footprints: a soft contact shadow that
+        fades as the thing is lifted."""
+        shade=torch.ones(len(s.tbl),device=D); Q=s.P[s.tbl,:2]
+        for i,F in s.foot.items():
+            if i in hide: continue
+            Fw=F@R[i].T+t[i]; zf=float(Fw[:,2].min())-TOP
+            if zf>.12: continue
+            lo,hi=Fw[:,:2].min(0).values-.06,Fw[:,:2].max(0).values+.06; k=torch.nonzero(((Q>=lo)&(Q<=hi)).all(1)).squeeze(1)
+            if len(k)==0: continue
+            near=torch.cdist(Q[k],Fw[:,:2]).min(1).values
+            shade[k]=shade[k]*(1-.38*torch.exp(-(near/.016)**2)*math.exp(-max(zf,0.)/.035))
+        return shade
+    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True):
+        """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood).
+        layered: the room and the things (with extra, the robot) are rasterized apart and put together by depth, so that
+        the table's big flat Gaussians, sorted by their centres, cannot veil the foot of a thing standing on them; the
+        table also gets the things' contact shadows."""
         P,q=s.P,s.q; eye=T_wc[:3,3]
         if R is not None:
             Ro=R[s.own]; P=torch.einsum('nij,nj->ni',Ro,P)+t[s.own]; q=qmul(mat2q(R)[s.own],q); dirs=torch.einsum('nji,nj->ni',Ro,P-eye)
@@ -103,9 +127,29 @@ class Scene:
         o=s.op if op is None else op
         for i in hide: o=torch.where(s.own==i,torch.zeros_like(o),o)
         S=s.S*scale
-        if extra is not None: P,q,S,o,rgb=[torch.cat([a,b]) for a,b in zip((P,q,S,o,rgb),extra)]
-        out,a,_=rasterization(P,q,S,o,rgb,torch.linalg.inv(T_wc)[None],K[None],W,H,render_mode=mode,near_plane=.05,packed=True,backgrounds=None)
-        im=out[0,...,:3]+(1-a[0])*torch.tensor(bg,device=D,dtype=torch.float32); return im.clamp(0,1),(out[0,...,3] if out.shape[-1]>3 else None),a[0,...,0]
+        bgt=torch.tensor(bg,device=D,dtype=torch.float32); vm=torch.linalg.inv(T_wc)[None]
+        if not layered:
+            if extra is not None: P,q,S,o,rgb=[torch.cat([a,b]) for a,b in zip((P,q,S,o,rgb),extra)]
+            out,a,_=rasterization(P,q,S,o,rgb,vm,K[None],W,H,render_mode=mode,near_plane=.05,packed=True,backgrounds=None)
+            im=out[0,...,:3]+(1-a[0])*bgt; return im.clamp(0,1),(out[0,...,3] if out.shape[-1]>3 else None),a[0,...,0]
+        if R is not None:
+            rgb=rgb.clone(); rgb[s.tbl]=rgb[s.tbl]*s.shadow(R,t,hide)[:,None]
+        room=(s.own==0)&(o>0); thing=(s.own!=0)&(o>0)
+        layers=[]
+        for sel,ex in ((room,None),(thing,extra)):
+            Pl,ql,Sl,ol,cl=P[sel],q[sel],S[sel],o[sel],rgb[sel]
+            if ex is not None: Pl,ql,Sl,ol,cl=[torch.cat([a,b]) for a,b in zip((Pl,ql,Sl,ol,cl),ex)]
+            if len(Pl)==0: layers.append((torch.zeros(H,W,3,device=D),torch.full((H,W),1e9,device=D),torch.zeros(H,W,device=D))); continue
+            out,a,_=rasterization(Pl,ql,Sl,ol,cl,vm,K[None],W,H,render_mode='RGB+ED',near_plane=.05,packed=True,backgrounds=None)
+            layers.append((out[0,...,:3],out[0,...,3],a[0,...,0]))
+        (cA,dA,aA),(cB,dB,aB)=layers
+        # a thing counts as in front up to 5 cm behind the room's expected depth: that depth is pulled towards the camera
+        # by the table's wide Gaussians (centred nearer than where the ray meets the table), and nothing stands that
+        # close behind a room surface (everything is on the table, in front of the wall)
+        front=((dB<dA+.05)|(aA<.05))&(aB>1e-4)
+        im=torch.where(front[...,None],cB+(1-aB)[...,None]*cA,cA+(1-aA)[...,None]*cB)
+        a=1-(1-aA)*(1-aB); im=im+(1-a)[...,None]*bgt
+        return im.clamp(0,1),(torch.where(front,dB,dA) if 'D' in mode else None),a
 def qmul(a,b):
     w,x,y,z=a.unbind(-1); W,X,Y,Z=b.unbind(-1); return torch.stack([w*W-x*X-y*Y-z*Z,w*X+x*W+y*Z-z*Y,w*Y-x*Z+y*W+z*X,w*Z+x*Y-y*X+z*W],-1)
 def mat2q(R):

@@ -29,7 +29,9 @@ SIDES = ("left", "right")
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--task", choices=("pick", "push"), default="pick")
+    p.add_argument("--task", choices=("pick", "push_basket"), default="pick")
+    p.add_argument("--contact", choices=("pyramidal", "elliptic"), default="elliptic", help="as gen_mj.py")
+    p.add_argument("--impratio", type=float, default=10.0)
     p.add_argument("--episodes", type=int, default=10)
     p.add_argument("--seed", type=int, default=9000)
     p.add_argument("--server", default="tcp://127.0.0.1:5550")
@@ -78,7 +80,8 @@ def main() -> None:
     from ethrc_policy_core.robot_state import RobotState
     from ethrc_policy_core.sonic import motion as motions
     from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime, Source
-    from gen_mj import HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
+    from camera import thermos_axis, torso_to_camera
+    from gen_mj import CLEAR_HAND_M, CLEAR_THERMOS_M, HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
     desc_dir = Path(args.desc)
     actuators = desc_dir / "actuators.yaml"
@@ -93,6 +96,7 @@ def main() -> None:
     defaults = {n: bj[n].default_position_rad for n in names}
     planner_every = round(runtime.bundle.control_frequency_hz / runtime.bundle.planner.planner_frequency_hz)
     scene = Scene(HERE / "assets")
+    T_tc = torso_to_camera(HERE / "assets" / "g1.urdf", math.radians(args.head_deg))
     cfg = scene.cfg
     client = Gr00tClient(Endpoint.parse(args.server), None)
     client.ping(5.0)
@@ -157,6 +161,9 @@ def main() -> None:
         finally:
             up.add_environment = original
         model, data = plant.model, plant.data
+        if args.contact == "elliptic":
+            model.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+        model.opt.impratio = args.impratio
         motors = {m.joint: m for m in plant.motors}
         jid = lambda j: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)  # noqa: E731
         hand_q = {j: int(model.jnt_qposadr[jid(j)]) for s in SIDES for j in HANDS[s]}
@@ -165,6 +172,9 @@ def main() -> None:
         rb = [i for i in range(1, model.nbody) if model.body(i).name not in placed]
         body_names = [model.body(i).name for i in rb]
         oid = {n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) for n in placed}
+        torso_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
+        hand_ids = [i for i in range(model.nbody) if "_hand_" in model.body(i).name or "wrist_yaw" in model.body(i).name]
+        clear = {"thermos": 9.0, "hand": 9.0}
         mujoco.mj_resetData(model, data)
         plant.pose(defaults)
         if args.walk:
@@ -202,6 +212,7 @@ def main() -> None:
         n_ticks = int(args.seconds * HZ)
         idle_ticks = int(1.5 * HZ)
         calls, call_s = 0, 0.0
+        last_img = None
         for tick in range(n_ticks + idle_ticks):
             t_ns = int(tick * 1e9 / HZ)
             hist.append((np.c_[data.xpos[rb], data.xquat[rb]].copy(),
@@ -225,14 +236,17 @@ def main() -> None:
                         runtime._request_mode = "scripted"
                         runtime._command_mode_id = runtime._mode_ids["joints"]
                         runtime._reinitialize_heading = True
+            if tick >= idle_ticks and ep < args.video and (tick - idle_ticks) % int(HZ / 10) == 0 and last_img is not None:
+                frames_ego.append(last_img)  # what the policy saw last, and the scene now, at 10 fps
+                frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
+                                              task=args.task, head_deg=args.head_deg, observer=True)))
+            if tick < idle_ticks:
+                pass
             elif (tick - idle_ticks) % int(HZ / 2.5) == 0:
                 k_img = max(tick - args.image_delay_ticks, 0)
                 img = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
                                   task=args.task, head_deg=args.head_deg))
-                if ep < args.video:
-                    frames_ego.append(img)
-                    frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
-                                                  task=args.task, head_deg=args.head_deg, observer=True)))
+                last_img = img
                 stt = state(t_ns)
                 state_msg = {}
                 for g in layout.state_groups:
@@ -277,6 +291,14 @@ def main() -> None:
             if tg is not None:
                 target = np.array([tg[n] for n in names])
             physics_tick()
+            Tt = np.eye(4)
+            Tt[:3, :3] = data.xmat[torso_id].reshape(3, 3)
+            Tt[:3, 3] = data.xpos[torso_id]
+            cam = (Tt @ T_tc)[:3, 3]
+            clear["hand"] = min(clear["hand"], float(np.min(np.linalg.norm(data.xpos[hand_ids] - cam, axis=1))))
+            if "thermos" in oid:
+                pts = thermos_axis(np.r_[data.xpos[oid["thermos"]], data.xquat[oid["thermos"]]], cfg["objects"]["thermos"]["height_m"])
+                clear["thermos"] = min(clear["thermos"], float(np.min(np.linalg.norm(pts - cam, axis=1))))
             if data.xpos[pelvis][2] < 0.45:
                 break
         final = {n: np.r_[data.xpos[oid[n]], data.xquat[oid[n]]] for n in placed}
@@ -295,9 +317,15 @@ def main() -> None:
             detail = dict(thermos_in_basket_local=loc.round(3).tolist(), thermos_moved_m=round(moved, 3),
                           thermos_lifted=bool(max(h[1]["thermos"][2] for h in hist) - placed["thermos"][2, 3] > 0.05))
         else:
-            d = final["glue"][:3] - placed["glue"][:3, 3]
-            ok = bool(not fell and d[1] >= 0.04 and abs(d[0]) < 0.08 and d[2] > -0.05)
-            detail = dict(glue_moved_m=d.round(3).tolist())
+            b = final["basket"]
+            d = b[:3] - placed["basket"][:3, 3]
+            w_, x_, y_, z_ = b[3:]
+            upright = 1 - 2 * (x_ * x_ + y_ * y_) > math.cos(math.radians(15))
+            ok = bool(not fell and upright and d[1] >= 0.06 and abs(d[0]) < 0.08 and d[2] > -0.05)
+            detail = dict(basket_moved_m=d.round(3).tolist(), basket_upright=bool(upright))
+        too_close = clear["thermos"] < CLEAR_THERMOS_M or clear["hand"] < CLEAR_HAND_M
+        ok = ok and not too_close
+        detail.update(zed_clearance_m={k: round(v, 3) for k, v in clear.items() if v < 9.0}, too_close_to_zed=too_close)
         r = dict(episode=ep, task=args.task, prompt=prompt, success=ok, fell=fell, calls=calls,
                  mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1), **detail)
         results.append(r)
@@ -308,9 +336,8 @@ def main() -> None:
             for nm, fr in (("ego", frames_ego), ("observer", frames_obs)):
                 w = imageio.get_writer(out / f"eval_{args.task}_{ep:03d}_{nm}.mp4", fps=2.5 * 4, codec="libx264",
                                        macro_block_size=8)
-                for f_ in fr:
-                    for _ in range(4):  # 2.5 Hz shown at 10 fps, real time
-                        w.append_data(f_)
+                for f_ in fr:  # 10 fps, real time
+                    w.append_data(f_)
                 w.close()
     ok = sum(r["success"] for r in results)
     print(f"EVAL SUMMARY {args.task}: {ok}/{len(results)} successful, {sum(r['fell'] for r in results)} fell", flush=True)

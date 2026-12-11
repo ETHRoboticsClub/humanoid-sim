@@ -9,7 +9,10 @@ DATA=${DATA:?}; OUT=${OUT:?}; NAME=${NAME:-vla}; STEPS=${STEPS:-6000}; BATCH=${B
 # (gpu_setup.sh writes it from the job's HF_TOKEN secret) must be in place
 export PATH="$HOME/.local/bin:$PATH" PYTHONUNBUFFERED=1
 cd "$G"
-[ -f "$DATA/meta/stats.json" ] || uv run python gr00t/data/stats.py --dataset-path "$DATA" --embodiment-tag unitree_g1_sonic
+IFS=: read -ra SETS <<< "$DATA"
+for d in "${SETS[@]}"; do
+  [ -f "$d/meta/stats.json" ] || uv run python gr00t/data/stats.py --dataset-path "$d" --embodiment-tag unitree_g1_sonic
+done
 NUM_GPUS=1 MAX_STEPS=$STEPS SAVE_STEPS=${SAVE_STEPS:-$((STEPS / 2))} USE_WANDB=0 GLOBAL_BATCH_SIZE=$BATCH \
   DATALOADER_NUM_WORKERS=${WORKERS:-6} uv run bash examples/finetune.sh --base-model-path "${BASE:-nvidia/GR00T-N1.7-3B}" \
   --dataset-path "$DATA" --embodiment-tag UNITREE_G1_SONIC --output-dir "$OUT" --experiment-name "$NAME" \

@@ -26,10 +26,10 @@
     0.7359
    ],
    "base_above_top_m": 0.0,
-   "mass_kg": 0.5,
+   "mass_kg": 0.3,
    "mass_range_kg": [
-    0.35,
-    0.65
+    0.22,
+    0.38
    ],
    "friction": 0.8,
    "friction_range": [
@@ -94,27 +94,6 @@
     ]
    ],
    "yaw_rad": -3.050845962767558
-  },
-  "glue": {
-   "filmed_origin_m": [
-    0.0909,
-    0.4165,
-    0.7359
-   ],
-   "base_above_top_m": 0.0,
-   "mass_kg": 0.04,
-   "mass_range_kg": [
-    0.025,
-    0.06
-   ],
-   "friction": 0.6,
-   "friction_range": [
-    0.4,
-    0.8
-   ],
-   "length_m": 0.10503575257956982,
-   "radius_m": 0.012,
-   "axis_yaw_rad": 0.8933819532394409
   }
  },
  "stance": {
@@ -154,23 +133,23 @@
     }
    }
   },
-  "push": {
+  "push_basket": {
    "pelvis_xy_m": [
-    -0.7029,
-    0.2
+    -0.6229,
+    -0.2032
    ],
    "objects": {
-    "glue": {
+    "basket": {
      "xy_m": [
-      -0.2329,
-      0.1
+      -0.1629,
+      -0.1832
      ],
      "jitter_m": [
-      0.025,
-      0.03
+      0.015,
+      0.025
      ],
      "yaw_rad": 0.0,
-     "yaw_jitter_deg": 25.0
+     "yaw_jitter_deg": 8.0
     }
    }
   }

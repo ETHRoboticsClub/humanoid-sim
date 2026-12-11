@@ -1,7 +1,8 @@
 """Demonstrations for a G1 VLA (Isaac-GR00T unitree_g1_sonic) at the filmed hangar table: SONIC (Controls' Python
 runtime, onnxruntime on the CPU) tracks scripted whole-body references on Controls' MuJoCo G1 (ethrc_sim UnitreePlant)
 at a 5 ms physics period, its Dex3 hands driven at the robot's hand gains, the table, the wall and the task's objects as
-rigid bodies. Tasks: "pick" (the thermos into the basket, right hand) and "push" (the glue stick to the left, right hand).
+rigid bodies. Tasks: "pick" (the thermos into the basket, right hand) and "push_basket" (the empty basket pushed to the
+left, right palm).
 
 Everything is in the robot frame here: the pelvis starts over the origin facing +x. Each episode draws the robot's place
 at the table (the "stance": its offset and heading), the objects' places, the thermos' mass and friction and the hand's
@@ -35,7 +36,20 @@ HANDS = {s: tuple(f"{s}_hand_{f}_joint" for f in ("thumb_0", "thumb_1", "thumb_2
 HAND_KP, HAND_KD, HAND_TAU = 1.5, 0.2, 2.0  # unitree-hands.yaml's gains; Dex3-1 motors' torque (modeled)
 PROMPTS = {"pick": ["put the blue bottle in the orange basket", "place the blue bottle into the basket",
                     "pick up the blue bottle and put it in the basket"],
-           "push": ["push the glue stick to the left", "move the glue to the left", "slide the glue stick left"]}
+           "push_basket": ["push the basket to the left", "slide the orange basket to the left",
+                           "move the empty basket to the left"]}
+# The ZED (camera.py, the head pitched as set on the robot) must stay clear of the thermos and the hands: an episode that
+# brings either closer is refused, whatever its outcome.
+HEAD_DEG = 20.0
+CLEAR_THERMOS_M, CLEAR_HAND_M = 0.20, 0.15
+# A clean pick: the thermos moves at most 3 cm before the lift (the 12-11 batch: 35 of 39 under 2.2 cm, four 3.8-5.2 cm)
+# and tilts at most 25 degrees in the hand.
+SHOVE_MAX_M, TILT_HELD_MAX_DEG = 0.03, 25.0
+
+
+def _tilt_deg(q) -> float:
+    w, x, y, z = q
+    return math.degrees(math.acos(max(-1.0, min(1.0, 1 - 2 * (x * x + y * y)))))
 
 
 def quat_wxyz(R: np.ndarray) -> np.ndarray:
@@ -99,7 +113,7 @@ class Scene:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--task", choices=("pick", "push"), default="pick")
+    p.add_argument("--task", choices=("pick", "push_basket"), default="pick")
     p.add_argument("--episodes", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", required=True)
@@ -108,13 +122,17 @@ def main() -> None:
     p.add_argument("--bundle", default=os.path.expanduser("~/sonic/gear-sonic-v1.1"))
     p.add_argument("--desc", default=os.path.expanduser(f"~/humanoid-urdf/{ROBOT}"))
     p.add_argument("--video", type=int, default=0, help="episodes that also get a MuJoCo review video")
+    p.add_argument("--contact", choices=("pyramidal", "elliptic"), default="elliptic",
+                   help="MuJoCo's friction cone; elliptic with a high impratio keeps a grasp from creeping out of the hand")
+    p.add_argument("--impratio", type=float, default=10.0)
+    p.add_argument("--plan-opts", default="{}", help="JSON overrides of plan.py's PICK knobs")
     p.add_argument("--walk", action="store_true", help="start 0.6-1.0 m back from the stance and walk up to it first "
                    "(SONIC's planner, velocity commands), then do the task")
     args = p.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     src, desc_dir = Path(args.controls), Path(args.desc)
-    sys.path[:0] = [str(src / "body/ethrc_policy_core"), str(src / "contracts/ethrc_ssot"), str(src / "sim/ethrc_sim"),
+    sys.path[:0] = [str(src / "body/ethrc_policy_core"), *(str(c) for c in sorted((src / "contracts").iterdir())), str(src / "sim/ethrc_sim"),
                     str(HERE), str(HERE.parent / "real2sim/sim")]
     actuators = desc_dir / "actuators.yaml"
     os.environ.setdefault("ETHRC_ACTUATORS_YAML", str(actuators))
@@ -137,6 +155,7 @@ def main() -> None:
     from ethrc_policy_core.sonic import motion as motions
     from ethrc_policy_core.sonic.runtime import PlannerInput, Reference, SonicRuntime, Source, VelocityInput
     from kinematics import Urdf
+    from camera import thermos_axis, torso_to_camera
     from plan import plan_episode
 
     urdf_path = desc_dir / f"{ROBOT}_description" / f"{ROBOT}.urdf"
@@ -152,6 +171,8 @@ def main() -> None:
     scene = Scene(Path(args.assets))
     cfg = scene.cfg
     rng = np.random.default_rng(args.seed)
+    plan_opts = json.loads(args.plan_opts)
+    T_tc = torso_to_camera(Path(args.assets) / "g1.urdf", math.radians(HEAD_DEG))  # the camera mount, as render.py has it
 
     def make_plant(room_from_robot, placed, physics):
         original = up.add_environment
@@ -207,12 +228,17 @@ def main() -> None:
         draw["physics"] = {k: round(v, 3) for k, v in physics.items()}
         plant = make_plant(room_from_robot, placed, physics)
         model, data = plant.model, plant.data
+        if args.contact == "elliptic":
+            model.opt.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+        model.opt.impratio = args.impratio
         motors = {m.joint: m for m in plant.motors}
         hand_dof = {j: int(model.jnt_dofadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)]) for s in SIDES
                     for j in HANDS[s]}
         hand_qpos = {j: int(model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)]) for s in SIDES
                      for j in HANDS[s]}
         pelvis = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
+        torso_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
+        hand_ids = [i for i in range(model.nbody) if "_hand_" in model.body(i).name or "wrist_yaw" in model.body(i).name]
         robot_bodies = [i for i in range(1, model.nbody) if model.body(i).name not in placed]
         obj_ids = {n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) for n in placed}
         substeps = round(runtime.dt / DT)
@@ -349,7 +375,7 @@ def main() -> None:
             R = data.xmat[pelvis].reshape(3, 3)
             print("settled: yaw", round(math.degrees(math.atan2(data.xmat[pelvis][3], data.xmat[pelvis][0])), 1), "pelvis", np.round(data.xpos[pelvis], 3), "tilt deg", round(math.degrees(math.acos(min(1.0, R[2, 2]))), 1),
                   {n: np.round(v[:3, 3], 3).tolist() for n, v in objs_pelvis.items()}, flush=True)
-        plan = plan_episode(args.task, urdf, dict(defaults), objs_pelvis, cfg, rng, list(names))
+        plan = plan_episode(args.task, urdf, dict(defaults), objs_pelvis, cfg, rng, list(names), plan_opts)
         if not plan.ok:
             print("EP", ep, "no plan:", plan.why, flush=True)
             continue
@@ -364,6 +390,18 @@ def main() -> None:
                                "ang_vel_b", "init_base_quat", "init_ref_quat", "ref_body", "objects", "bodies")}
         T = len(plan.t) + 25
         tilt_max, z_min = 0.0, 9.0
+        clear = {"thermos": 9.0, "hand": 9.0}
+
+        def camera_clearance():
+            Tt = np.eye(4)
+            Tt[:3, :3] = data.xmat[torso_id].reshape(3, 3)
+            Tt[:3, 3] = data.xpos[torso_id]
+            cam = (Tt @ T_tc)[:3, 3]
+            clear["hand"] = min(clear["hand"], float(np.min(np.linalg.norm(data.xpos[hand_ids] - cam, axis=1))))
+            if "thermos" in obj_ids:
+                i = obj_ids["thermos"]
+                pts = thermos_axis(np.r_[data.xpos[i], data.xquat[i]], cfg["objects"]["thermos"]["height_m"])
+                clear["thermos"] = min(clear["thermos"], float(np.min(np.linalg.norm(pts - cam, axis=1))))
         for stt, body_w, tok, bodies_w, objs_w, quat_w, pos_w in rec_walk:  # the walk, recorded as the task's lead-in
             rec["t"].append(len(rec["t"]) / HZ)
             rec["q_body"].append([stt.positions[n] for n in names])
@@ -426,6 +464,7 @@ def main() -> None:
             t_ns += int(1e9 / HZ)
             R = data.xmat[pelvis].reshape(3, 3)
             tilt_max = max(tilt_max, float(np.degrees(np.arccos(np.clip(R[2, 2], -1, 1)))))
+            camera_clearance()
             z_min = min(z_min, float(data.xpos[pelvis][2]))
             if viewer is not None and k % 2 == 0:
                 renderer.update_scene(data, cam)
@@ -436,8 +475,23 @@ def main() -> None:
             viewer.close()
         final = {n: np.r_[data.xpos[obj_ids[n]], data.xquat[obj_ids[n]]] for n in placed}
         ok, why = plan.judge({n: v.copy() for n, v in final.items()}, placed, z_min)
+        if clear["thermos"] < CLEAR_THERMOS_M or clear["hand"] < CLEAR_HAND_M:
+            ok, why = False, f"too close to the ZED (thermos {clear['thermos']:.2f} m, hand {clear['hand']:.2f} m)"
+        clean = {}
+        if "thermos" in placed and "lift" in tags:  # a clean grasp: not shoved about by the closing hand, held upright
+            ti = list(placed).index("thermos")
+            O = np.array([o[ti] for o in rec["objects"][len(rec_walk):]])
+            clean["shove_m"] = round(float(np.linalg.norm(O[min(tags.index("lift"), len(O) - 1), :2] - O[0, :2])), 4)
+            held = [k for k, tg in enumerate(tags) if tg in ("lift", "carry", "lower") and k < len(O)]
+            clean["tilt_held_deg"] = round(max((_tilt_deg(O[k, 3:]) for k in held), default=0.0), 1)
+            if ok and clean["shove_m"] > SHOVE_MAX_M:
+                ok, why = False, f"thermos shoved {100 * clean['shove_m']:.1f} cm by the grasp"
+            elif ok and clean["tilt_held_deg"] > TILT_HELD_MAX_DEG:
+                ok, why = False, f"thermos tilted {clean['tilt_held_deg']:.0f} deg in the hand"
         meta = dict(episode=ep, task=args.task, prompt=str(rng.choice(PROMPTS[args.task])), success=bool(ok), why=why,
                     fell=z_min < 0.55, pelvis_tilt_max_deg=round(tilt_max, 1), frames=len(rec["t"]),
+                    zed_clearance_m={k: round(v, 3) for k, v in clear.items() if v < 9.0}, clean=clean,
+                    contact=dict(cone=args.contact, impratio=args.impratio),
                     seconds_wall=round(time.time() - t_wall, 1), draw=draw, plan=plan.info, base_h=round(base_h, 4),
                     room_from_robot=room_from_robot.round(6).tolist(), objects=list(placed),
                     names_body=list(names), names_hand_left=list(HANDS["left"]), names_hand_right=list(HANDS["right"]),

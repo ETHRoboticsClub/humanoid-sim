@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Closed-loop evaluation of a fine-tuned checkpoint on this node: the GR00T server (Isaac-GR00T's run_gr00t_server.py),
 # the ZED render server (render_server.py in the gsplat image) and eval_mj.py (Controls' MuJoCo G1 + SONIC).
-#   MODEL=~/ckpt/thermos/thermos TASKS="pick push" EPISODES=20 VIDEO=4 OUT=~/eval/thermos bash vla/eval_node.sh
+#   MODEL=~/ckpt/thermos/thermos TASKS="pick push_basket" EPISODES=20 VIDEO=4 OUT=~/eval/thermos bash vla/eval_node.sh
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" PYTHONUNBUFFERED=1
 MODEL=${MODEL:?}; OUT=${OUT:-$HOME/eval}; EPISODES=${EPISODES:-20}; VIDEO=${VIDEO:-4}; TASKS=${TASKS:-pick}
