@@ -55,6 +55,9 @@ class Plan:
                 self.body[j][k] = q[j]
 
 
+CHECK_STRIDE = 10  # a plan check (opts check=True, scene.py's draws) solves every 10th tick: 0.2 s apart
+
+
 def _segments(phases: list[tuple[str, float]]) -> list[tuple[str, float, float]]:
     out, t = [], 0.0
     for name, d in phases:
@@ -63,9 +66,10 @@ def _segments(phases: list[tuple[str, float]]) -> list[tuple[str, float, float]]
     return out
 
 
-def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, linear=(), pitch_max=None):
+def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, linear=(), pitch_max=None, check=False):
     """Targets per tick: the tool (grip point in the palm) along tool_at(phase, s), the right hand along hand_at. s eases
-    in and out of each phase (quintic), except in the ``linear`` phases, which shape their own motion across phases."""
+    in and out of each phase (quintic), except in the ``linear`` phases, which shape their own motion across phases.
+    With check, only whether the arm can follow: every CHECK_STRIDE-th tick, each solved fully, and no trajectory."""
     ik = FrameIK(urdf, PALM_LINK, ARM_JOINTS, tool=transform(p=grip.point_in_palm))
     # the waist may not lean back past BACK_LEAN_MAX: the IK otherwise leant it back 12-20 deg whenever the hand came
     # up near the body (the reach, the approach, the way home), and the camera on the head looked at the wall
@@ -103,7 +107,7 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
         p[:2] += (T_first[:2, 3] - T_relax[:2, 3]) * wxy
         p[2] += (T_first[2, 3] - T_relax[2, 3]) * wz
         return transform(_slerp(T_relax[:3, :3], T_first[:3, :3], wr), p)
-    for k in range(n):
+    for k in (sorted({*range(0, n, CHECK_STRIDE), n - 1}) if check else range(n)):
         t = k / HZ
         name, t0, t1 = next(((a, b, c) for a, b, c in segs if b <= t < c), segs[-1])
         lin = min(max((t - t0) / max(t1 - t0, 1e-9), 0.0), 1.0)
@@ -117,7 +121,8 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
             q.update(zip(ARM_JOINTS, a))
             seed = dict(q)
         else:
-            q, pe, re = ik.solve(target, seed, rest=rest, weights=WAIST_COST, iterations=40 if name in TRANSIT else 200)
+            q, pe, re = ik.solve(target, seed, rest=rest, weights=WAIST_COST,
+                                 iterations=40 if name in TRANSIT and not check else 200)
             cap = WAIST_PITCH_MAX if pitch_max is None else pitch_max
             if q["waist_pitch_joint"] > cap:
                 pe = max(pe, 0.02 + q["waist_pitch_joint"] - cap)  # a plan that needs more lean is refused
@@ -132,6 +137,8 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
         hands.append(hand_at(name, s))
         tags.append(name)
         tools.append(target)
+    if check:
+        return None, None, None, worst, tags, tools, ik, rest
     arm = np.array(arm)
     body = {j: np.full(n, home[j]) for j in names}
     for c, j in enumerate(ARM_JOINTS):
@@ -310,9 +317,11 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
               ("lift", 0.3 * tr), ("carry", 0.48 * tr), ("lower", 0.22 * tr), ("open", 0.6), ("retreat", 0.6),
               ("withdraw", sp(1.0, 1.3)), ("home", sp(1.0, 1.3))]
     t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip,
-                                                        linear=tuple(split))
+                                                        linear=tuple(split), check=bool(o.get("check")))
     if worst[0] > 0.015 or worst[1] > 0.15:
         return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]}")
+    if o.get("check"):
+        return Plan(True, "plan check")
     rim = np.array(o_bk["rim_corners_local"])
 
     def judge(final, placed, z_min):
@@ -417,9 +426,12 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     phases = [("settle", RELAX_S), ("reach", sp(1.0, 1.3)), ("approach", sp(0.9, 1.2)), ("descend", sp(1.0, 1.3)),
               ("push", sp(2.0, 2.6)), ("back", 0.5), ("lift", 0.8), ("withdraw", sp(1.0, 1.3)), ("home", sp(1.0, 1.3))]
     # more lean than the pick's: the wall is lower and the basket further left
-    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip, pitch_max=PUSH_LEAN)
+    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip, pitch_max=PUSH_LEAN,
+                                                        check=bool((opts or {}).get("check")))
     if worst[0] > 0.015 or worst[1] > 0.15:
         return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]} (wall {np.round(wall, 3).tolist()})")
+    if (opts or {}).get("check"):
+        return Plan(True, "plan check")
 
     def judge(final, placed, z_min):
         if z_min < 0.55:

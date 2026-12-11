@@ -30,11 +30,16 @@ MJCF (humanoid-urdf at gpu_setup.sh's pin). A second GPU node can take shards fr
 each node skips the episodes whose video is already there.
 
 What each episode randomizes (from the run after v3; v3's in brackets):
-- **Stance:** ±3 cm forward and back, ±6 cm aside, ±6 deg [±2 cm, ±4 cm, ±3 deg] (walking: wherever the walk stops,
-  within 6 cm and 5 deg). Wider and the arm cannot reach: the plans accept 75 % of the picks and 62 % of the pushes
-  drawn [~90 %, ~75 %].
-- **Objects:** thermos ±4 cm, basket ±3 cm and ±12 deg; pushed basket ±2.5 / ±4 cm and ±10 deg [±3, ±2, ±1.5 / 2.5 cm,
-  ±8 deg]. The thermos is drawn again while it would stand within 3 cm of the basket's rim (`scene.py`).
+- **Stance and objects:** drawn wide, then kept only where the scripted arm can do the task from where the robot stands
+  (`scene.py`: a plan check every 0.2 s of the motion, 1-1.5 s a draw, which agreed with the full plan on 69 of 70
+  draws). Draws: the stance 0.34-0.46 m from the table's edge, ±15 cm aside, ±15 deg; the thermos ±10 / ±12 cm, the
+  basket ±8 / ±10 cm and ±30 deg, the pushed basket ±6 / ±12 cm and ±25 deg; objects on the table and the thermos
+  3 cm or more from the basket's rim. 11 % of pick draws and 9 % of push draws are kept. What the kept ones span
+  (5-95 %): the table's edge 0.34-0.41 m ahead, the robot 20 cm aside and turned 28 deg; the thermos 0.42-0.54 m
+  ahead and over 30 cm across, the basket over 34 cm across and 50 deg of turn; the pushed basket 29 cm across.
+  [v3: stance ±2 cm, ±4 cm aside, ±3 deg; thermos ±3 cm, basket ±2 cm and ±8 deg, pushed basket ±1.5 / 2.5 cm and
+  ±8 deg.] Beyond the arm's reach the robot has to step: the walk-up episodes (`--walk`) start 0.6-1.0 m back and
+  stand wherever the walk stops (within 6 cm and 5 deg).
 - **Physics:** mass and friction (the thermos is empty: 0.22-0.38 kg). Contact uses MuJoCo's elliptic friction cone with
   impratio 10: under the default pyramidal cone a squeezed thermos creeps out of the fingers.
 - **Grasp:** half the picks arrive up to 3 cm off the thermos and correct on the way down, so the data shows the

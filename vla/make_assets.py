@@ -71,28 +71,29 @@ def main() -> None:
     save("basket", pieces, centre, mass_kg=0.7, mass_range_kg=[0.6, 0.8], friction=0.7, friction_range=[0.5, 0.9],
          rim_m=float(height), foot_corners_local=(foot - centre[:2]).round(4).tolist(),
          rim_corners_local=(rim - centre[:2]).round(4).tolist(), yaw_rad=float(np.arctan2(e[1], e[0])))
-    # where the robot stands (room frame): pelvis 0.37 m from the table's near edge (x = -half), facing +x, within 3 cm,
-    # 6 cm aside and 6 deg (an operator's placing; wider and the arm cannot reach the basket from where it stands). SONIC's standing fingertips are 0.345 m ahead of the pelvis at the
-    # height of the table's underside: nearer than ~0.34 m the hands rest on the table's edge (the v2 data, every
-    # episode), so the stance's near end is 0.34 m. The objects stay where they were (0.36 m stance + 0.50 / 0.60 / 0.57).
+    # where the robot stands (room frame): pelvis 0.40 m from the table's near edge (x = -half), facing +x, within 6 cm,
+    # 15 cm aside and 15 deg; the objects within 8-12 cm and 25-30 deg of where they were filmed. That is wider than the
+    # arm reaches from one stance: gen_mj.py and eval_mj.py draw again until the scripted plan can do the task
+    # (scene.py), so the episodes cover all of its reach. SONIC's standing fingertips are 0.345 m ahead of the pelvis at
+    # the height of the table's underside: nearer than ~0.34 m the hands rest on the table's edge (the v2 data, every
+    # episode), so the stance's near end is 0.34 m.
     hx, hy = room["table"]["half_xy_m"]
     edge = room["table"]["center_xy_m"][0] - hx
     # the thermos where it was filmed, in front of the right shoulder; the basket 28 cm to its left
-    pick_pelvis = [edge - 0.37, objects["thermos"]["filmed_origin_m"][1] + 0.17]
-    # the basket push: 20 cm further left, the table's edge as far, the basket lengthwise with its foot 2 cm in from the
-    # edge: the near half of its right wall, 0.43-0.47 m ahead, is in the right hand's reach with up to 17 deg of lean
+    pick_pelvis = [edge - 0.40, objects["thermos"]["filmed_origin_m"][1] + 0.17]
+    # the basket push: 20 cm further left, the basket lengthwise near the edge, pushed by the near half of its right wall
     push_pelvis = [pick_pelvis[0], pick_pelvis[1] + 0.20]
     cfg = dict(
         table=room["table"], wall=room["wall"], objects=objects,
-        stance=dict(heading_rad=0.0, x_m=0.03, y_m=0.06, yaw_deg=6.0),
+        stance=dict(heading_rad=0.0, x_m=0.06, y_m=0.15, yaw_deg=15.0),
         tasks=dict(
             pick=dict(pelvis_xy_m=pick_pelvis, objects=dict(
-                thermos=dict(xy_m=[pick_pelvis[0] + 0.51, pick_pelvis[1] - 0.17], jitter_m=[0.04, 0.04]),
-                basket=dict(xy_m=[pick_pelvis[0] + 0.61, pick_pelvis[1] + 0.11], jitter_m=[0.03, 0.03],
-                            yaw_rad=0.0, yaw_jitter_deg=12.0))),
+                thermos=dict(xy_m=[pick_pelvis[0] + 0.54, pick_pelvis[1] - 0.17], jitter_m=[0.10, 0.12]),
+                basket=dict(xy_m=[pick_pelvis[0] + 0.64, pick_pelvis[1] + 0.11], jitter_m=[0.08, 0.10],
+                            yaw_rad=0.0, yaw_jitter_deg=30.0))),
             push_basket=dict(pelvis_xy_m=push_pelvis, objects=dict(
-                basket=dict(xy_m=[push_pelvis[0] + 0.58, push_pelvis[1]], jitter_m=[0.025, 0.04],
-                            yaw_rad=0.0, yaw_jitter_deg=10.0)))),
+                basket=dict(xy_m=[push_pelvis[0] + 0.61, push_pelvis[1]], jitter_m=[0.06, 0.12],
+                            yaw_rad=0.0, yaw_jitter_deg=25.0)))),
         scale_source=room["scale"]["source"])
     (a.out / "scene.json").write_text(json.dumps(cfg, indent=1) + "\n")
     print(json.dumps({k: {kk: vv for kk, vv in v.items() if kk in ("filmed_origin_m", "rim_m", "yaw_rad")}

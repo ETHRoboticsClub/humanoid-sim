@@ -60,7 +60,7 @@ def main() -> None:
     src = Path(args.controls)
     sys.path[:0] = [str(src / "body/ethrc_policy_core"), str(src / "contracts/ethrc_ssot"),
                     str(src / "contracts/ethrc_gr00t_wire"), str(src / "contracts/ethrc_control_contract"),
-                    str(src / "sim/ethrc_sim"), str(HERE)]
+                    str(src / "sim/ethrc_sim"), str(HERE), str(HERE.parent / "real2sim/sim")]
     import msgpack
     import msgpack_numpy
     import mujoco
@@ -82,7 +82,9 @@ def main() -> None:
     from ethrc_policy_core.sonic import motion as motions
     from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime, Source
     from camera import thermos_axis, torso_to_camera
-    from scene import draw_objects
+    from kinematics import Urdf
+    from plan import plan_episode
+    from scene import draw_scene
     from gen_mj import CLEAR_HAND_M, CLEAR_THERMOS_M, HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
     desc_dir = Path(args.desc)
@@ -100,6 +102,16 @@ def main() -> None:
     scene = Scene(HERE / "assets")
     T_tc = torso_to_camera(HERE / "assets" / "g1.urdf", math.radians(args.head_deg))
     cfg = scene.cfg
+    plan_urdf = Urdf(HERE / "assets" / "g1.urdf")
+    stand = np.eye(4)
+    stand[2, 3] = 0.764  # gen_mj.STAND_BASE_H
+
+    def feasible(rfr: np.ndarray, poses: dict) -> bool:
+        """As gen_mj.py: only the scenes the scripted arm can do from where the robot stands (the training data's)."""
+        objs = {n: np.linalg.inv(rfr @ stand) @ T for n, T in poses.items()}
+        return plan_episode(args.task, plan_urdf, dict(defaults), objs, cfg, np.random.default_rng(int(rng.integers(2**31))),
+                            list(names), {"check": True}).ok
+
     client = Gr00tClient(Endpoint.parse(args.server), None)
     client.ping(5.0)
     configs = client.get_modality_config(10.0)
@@ -123,23 +135,10 @@ def main() -> None:
     results = []
     for ep in range(args.episodes):
         t0 = time.time()
-        st = cfg["stance"]
         task = cfg["tasks"][args.task]
-        yaw = math.radians(rng.uniform(-st["yaw_deg"], st["yaw_deg"]))
-        off = np.array([rng.uniform(-st["x_m"], st["x_m"]), rng.uniform(-st["y_m"], st["y_m"])])
-        if args.walk:
-            yaw, off = 0.0, np.zeros(2)
-        rfr = np.eye(4)
-        rfr[:3, :3] = yaw_R(st["heading_rad"] + yaw)
-        rfr[:2, 3] = np.array(task["pelvis_xy_m"]) + off
+        yaw, off, rfr, _, poses, _ = draw_scene(cfg, args.task, rng, None if args.walk else feasible, args.walk)
         robot_from_room = np.linalg.inv(rfr)
-        placed = {}
-        for name, (xy, a) in draw_objects(cfg, task, rng).items():
-            o = cfg["objects"][name]
-            T = np.eye(4)
-            T[:3, :3] = yaw_R(a)
-            T[:3, 3] = [xy[0], xy[1], cfg["table"]["top_m"] + o["base_above_top_m"] + 0.001]
-            placed[name] = robot_from_room @ T
+        placed = {n: robot_from_room @ T for n, T in poses.items()}
         physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
         physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
         prompt = str(rng.choice(PROMPTS[args.task]))
