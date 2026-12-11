@@ -507,6 +507,13 @@ class ZedMini(Camera):
     auto_exposure = MODELED_AUTO_EXPOSURE
 
 
+class ZedMiniLeftColour(ZedMini):
+    # The zed backend with the unit env's ETHRC_CAMERA_ZED_LEFT_COLOR=1 (zed_backend.py LEFT_COLOR): the left eye in
+    # colour, bgr8 converted from the same YUYV frame, so it keeps the pair's exposure; the right eye stays grey.
+    source = "Stereolabs ZED Mini datasheet; Controls ethrc_cameras zed backend, ETHRC_CAMERA_ZED_LEFT_COLOR=1"
+    stream_kinds = {"left": "color", "right": "mono"}
+
+
 class Lidar(Sensor):
     kind = "lidar"
     frame_period_ns: ClassVar[int]

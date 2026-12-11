@@ -5,6 +5,8 @@ has none; ``g1-cameras-d435`` adds it). The cameras' factory calibrations are in
 
 from __future__ import annotations
 
+import os
+
 from humanoid_sim.sensors.models import (
     Imu,
     LivoxMid360,
@@ -15,7 +17,21 @@ from humanoid_sim.sensors.models import (
     UnitreeG1Imu,
     ZedMini,
     ZedMiniImu,
+    ZedMiniLeftColour,
 )
+
+# The unit env's switch for the ZED's left eye, as Controls' zed backend reads it: "1" colour (bgr8), "0" or unset grey
+# (mono8, the default). The right eye is grey either way.
+ZED_LEFT_COLOR_ENV = "ETHRC_CAMERA_ZED_LEFT_COLOR"
+
+
+def zed_left_colour(text: str | None = None) -> bool:
+    """Whether the ZED's left eye is in colour: ``text``, or the environment's ZED_LEFT_COLOR_ENV when None."""
+    if text is None:
+        text = os.environ.get(ZED_LEFT_COLOR_ENV, "")
+    if text not in ("", "0", "1"):
+        raise ValueError(f"{ZED_LEFT_COLOR_ENV}={text}: 1, 0 or unset")
+    return text == "1"
 
 
 def ethrc_v1() -> Rig:
@@ -88,9 +104,11 @@ def g1() -> Rig:
     )
 
 
-def g1_cameras() -> Rig:
+def g1_cameras(left_colour: bool | None = None) -> Rig:
     """The camera the lab G1 carries, at the description's camera link, until its rig declares it: the ZED Mini, and its
-    IMU (a placeholder at the same frame)."""
+    IMU (a placeholder at the same frame). Its left eye is in colour with ``left_colour`` (None: as the environment's
+    ETHRC_CAMERA_ZED_LEFT_COLOR says, the unit env's switch)."""
+    zed_model = ZedMiniLeftColour if (zed_left_colour() if left_colour is None else left_colour) else ZedMini
     return Rig(
         # The helmet mount: the left eye's optical centre (the G1 URDF's camera0_camera). HD720 at 30 Hz as Controls'
         # zed backend opens it, with the factory calibration of the lab's unit (SN19945568, the serial the G1's
@@ -98,7 +116,7 @@ def g1_cameras() -> Rig:
         # eye's place and orientation from [STEREO] (Baseline 62.8272 mm, TY -0.181381 mm, TZ 0.233734 mm; the
         # rotation vector RX -0.00267053, CV 0.00645504, RZ 0.000385081 rad, 0.40 deg), placed as
         # zed_backend.parse_calibration places them.
-        zed=ZedMini(
+        zed=zed_model(
             "camera0_camera", width=1280, height=720, frame_period_ns=33_333_333,
             intrinsics={"left": (771.4, 771.14, 629.115, 353.0685), "right": (772.01, 771.55, 641.75, 346.6085)},
             distortion={"left": ("equidistant", (-0.0358597, 0.0185157, -0.00496448, 0.00194007)),
@@ -162,4 +180,4 @@ def imu(desc) -> Imu:
     return load(desc.robot, desc).imu
 
 
-__all__ = ["EXTRAS", "RIGS", "imu", "load", "rig"]
+__all__ = ["EXTRAS", "RIGS", "ZED_LEFT_COLOR_ENV", "imu", "load", "rig", "zed_left_colour"]

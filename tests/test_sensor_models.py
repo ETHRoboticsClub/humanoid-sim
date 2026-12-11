@@ -11,7 +11,7 @@ from humanoid_sim.model.asset import load_profile
 from humanoid_sim.model.description import Description, robots
 from humanoid_sim.model.urdf import PreparedUrdf
 from humanoid_sim.sensors import rigs
-from humanoid_sim.sensors.geometry import Mount, quat_matrix
+from humanoid_sim.sensors.geometry import ENCODINGS, Mount, quat_matrix
 from humanoid_sim.sensors.models import (
     Camera,
     Imu,
@@ -23,6 +23,7 @@ from humanoid_sim.sensors.models import (
     UnitreeG1Imu,
     ZedMini,
     ZedMiniImu,
+    ZedMiniLeftColour,
 )
 
 ROBOTS = robots()
@@ -118,6 +119,28 @@ def test_the_g1_zed_mini_is_its_units_factory_calibration():
     np.testing.assert_allclose(quat_matrix(zed.stream_rotations_xyzw["right"]), OPTICAL @ _rotation_vector(turn),
                                atol=1e-9)
     assert zed.stream_offsets_m["left"] == (0.0, 0.0, 0.0) and "left" not in zed.stream_rotations_xyzw
+
+
+def test_the_zed_left_eye_is_in_colour_when_the_unit_env_says_so(monkeypatch):
+    """As Controls' zed backend: ETHRC_CAMERA_ZED_LEFT_COLOR=1 makes the left eye colour (bgr8), the right stays grey;
+    unset or 0 leaves both grey; anything else is refused."""
+    desc = Description.load("g1_29dof_with_hand_rev_1_0")
+    monkeypatch.delenv(rigs.ZED_LEFT_COLOR_ENV, raising=False)
+    assert dict(rigs.load(desc.robot, desc, "g1-cameras").sensors["zed"].stream_kinds) == {"left": "mono",
+                                                                                          "right": "mono"}
+    monkeypatch.setenv(rigs.ZED_LEFT_COLOR_ENV, "1")
+    for extra in ("g1-cameras", "g1-cameras-d435"):
+        zed = rigs.load(desc.robot, desc, extra).sensors["zed"]
+        assert isinstance(zed, ZedMiniLeftColour) and dict(zed.stream_kinds) == {"left": "color", "right": "mono"}
+        assert ENCODINGS[zed.stream_kinds["left"]] == "bgr8"
+        # the same unit, lens and calibration as the grey one
+        assert zed.intrinsics == rigs.g1_cameras(left_colour=False).sensors["zed"].intrinsics
+    monkeypatch.setenv(rigs.ZED_LEFT_COLOR_ENV, "0")
+    assert type(rigs.g1_cameras().sensors["zed"]) is ZedMini
+    assert type(rigs.g1_cameras(left_colour=True).sensors["zed"]) is ZedMiniLeftColour
+    monkeypatch.setenv(rigs.ZED_LEFT_COLOR_ENV, "yes")
+    with pytest.raises(ValueError, match="1, 0 or unset"):
+        rigs.g1_cameras()
 
 
 def test_a_robot_without_a_rig_has_no_imu():
