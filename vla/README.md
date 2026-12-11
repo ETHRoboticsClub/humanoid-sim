@@ -140,7 +140,10 @@ seeds never trained on, no pushes, the objects and stance drawn as in training).
 |---|---|---|---|
 | v2: ~200 per task | eaccd80 | 15 / 20 | 5 / 20 |
 | v2.1: v2's picks, the pushes made again | eaccd80 | 16 / 20 | 10 / 20 |
-| v3: 185 picks, 200 pushes, contact-clean | dec2c32 | V3_PICK | V3_PUSH |
+| v3: 185 picks, 200 pushes, contact-clean | dec2c32 | 20 / 20 | 15 / 20 |
+
+No falls in any of them. v3's five push misses all moved the basket 8-17 cm left, upright, but also 9-15 cm away from
+the robot, past the 8 cm the check allows. v3 trained 82 min on one L40S (loss 0.048).
 
 v3's picks were planned with the straight reach of dec2c32's parent (the hand rising and coming forward together); its
 pushes with dec2c32's (rising first). Datasets, checkpoints, episodes, renders and evaluation videos:
