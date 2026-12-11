@@ -67,10 +67,19 @@ def build():
     print('fill',len(f)); g=np.concatenate([g,f]); own=np.concatenate([own,np.zeros(len(f),np.int32)]); patch=np.concatenate([np.zeros(n,bool),np.ones(len(f),bool)])
     # the thermos, from its textured mesh
     import trimesh
-    tm=trimesh.load('/viz/thermos.glb',force='mesh',process=False); m=140000; pts,fi=trimesh.sample.sample_surface(tm,m,seed=0)
-    bary=trimesh.triangles.points_to_barycentric(tm.triangles[fi],pts); uv=(tm.visual.uv[tm.faces[fi]]*bary[...,None]).sum(1); im=np.asarray(tm.visual.material.baseColorTexture.convert('RGB'),np.float32)/255
-    H,W=im.shape[:2]; tc=im[np.clip(((1-uv[:,1])*H).astype(int),0,H-1),np.clip((uv[:,0]*W).astype(int),0,W-1)]
-    at=np.array(json.load(open('/viz/prop.json'))['position_m']); N=tm.face_normals[fi]; f=np.zeros((m,59),np.float32); f[:,:3]=pts+at; f[:,3:6]=(tc-.5)/.28209; f[:,51]=5; f[:,52:54]=np.log(.0011); f[:,54]=np.log(.0002)
+    # thermos_bake.py's samples of it, coloured from the video frames, with how each height shines with the view
+    # (spherical harmonics of degree 1-2, the same on r, g and b); without them, the mesh's own texture
+    import os; tp=os.path.join(os.path.dirname(os.path.abspath(__file__)),'assets','thermos_points.npz')
+    at=np.array(json.load(open('/viz/prop.json'))['position_m'])
+    if os.path.exists(tp):
+        z=np.load(tp); pts,N,tc=z['pts'].astype(np.float64),z['normals'].astype(np.float64),z['rgb']; m=len(pts); shv=z['sh']; print('thermos: baked',tp)
+    else:
+        tm=trimesh.load('/viz/thermos.glb',force='mesh',process=False); m=140000; pts,fi=trimesh.sample.sample_surface(tm,m,seed=0)
+        bary=trimesh.triangles.points_to_barycentric(tm.triangles[fi],pts); uv=(tm.visual.uv[tm.faces[fi]]*bary[...,None]).sum(1); im=np.asarray(tm.visual.material.baseColorTexture.convert('RGB'),np.float32)/255
+        H,W=im.shape[:2]; tc=im[np.clip(((1-uv[:,1])*H).astype(int),0,H-1),np.clip((uv[:,0]*W).astype(int),0,W-1)]; N=tm.face_normals[fi]; shv=None; print('thermos: mesh texture')
+    f=np.zeros((m,59),np.float32); f[:,:3]=pts+at; f[:,3:6]=(tc-.5)/.28209; f[:,51]=5; f[:,52:54]=np.log(.0011); f[:,54]=np.log(.0002)
+    if shv is not None:
+        for c in range(3): f[:,6+15*c:6+15*c+8]=shv
     q=np.zeros((m,4)); q[:,0]=1+N[:,2]; q[:,1]=-N[:,1]; q[:,2]=N[:,0]; bad=q[:,0]<1e-5; q[bad]=[0,1,0,0]; f[:,55:]=q/np.linalg.norm(q,axis=1,keepdims=True)
     g=np.concatenate([g,f]); own=np.concatenate([own,np.ones(m,np.int32)]); patch=np.concatenate([patch,np.zeros(m,bool)])
     # what is left of the real thermos' volume in the splat (train_masked.py saw nothing there)
@@ -100,6 +109,9 @@ class Scene:
             s.foot[i]=s.P[low[torch.randperm(len(low),generator=gen,device=D)[:600]]]
     def sh_rgb(s,dirs,sh=None):
         return (spherical_harmonics(3,dirs,s.sh if sh is None else sh)+.5).clamp(0,1)
+    def thing_rgb(s,i,R,t,eye):
+        """Thing i's view-dependent colour seen from eye with the thing at its pose (R, t): its own frame's directions."""
+        k=s.own==i; d=s.P[k]+(R[i].T@(t[i]-eye)); return s.sh_rgb(torch.nn.functional.normalize(d,dim=1),s.sh[k])
     def shadow(s,R,t,hide):
         """How much light reaches each table Gaussian (s.tbl) past the things' footprints: a soft contact shadow that
         fades as the thing is lifted."""
@@ -111,7 +123,7 @@ class Scene:
             lo,hi=Fw[:,:2].min(0).values-.06,Fw[:,:2].max(0).values+.06; k=torch.nonzero(((Q>=lo)&(Q<=hi)).all(1)).squeeze(1)
             if len(k)==0: continue
             near=torch.cdist(Q[k],Fw[:,:2]).min(1).values
-            shade[k]=shade[k]*(1-.38*torch.exp(-(near/.016)**2)*math.exp(-max(zf,0.)/.035))
+            shade[k]=shade[k]*(1-.5*torch.exp(-(near/.016)**2)*math.exp(-max(zf,0.)/.035))
         return shade
     def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True):
         """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood).

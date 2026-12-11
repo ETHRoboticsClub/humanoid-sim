@@ -47,6 +47,11 @@ OW, OH = 960, 540  # the observer's videos
 OPTICAL = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])  # optical axes in the camera frame's
 
 
+def yaw_R(a: float) -> np.ndarray:
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
 def quat_R(q: np.ndarray) -> np.ndarray:
     w, x, y, z = np.moveaxis(np.asarray(q, float), -1, 0)
     return np.stack([np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1),
@@ -170,7 +175,7 @@ class ZedView:
         self.robot = Robot(assets / "robot_points.npz")
         self.mx, self.my, self.cw, self.ch, K = lens_maps()
         self.Kc = torch.tensor(K, device=D, dtype=torch.float32)
-        self.Ko = ss.cam(OW, OH, 62)
+        self.Ko = ss.cam(UP * OW, UP * OH, 62)  # the observer too is rendered at twice its size and area-averaged
         self._sel = {}
 
     def frame(self, bodies: np.ndarray, body_names: list, objects: dict, rfr: np.ndarray, task: str, head_rad: float,
@@ -183,8 +188,9 @@ class ZedView:
         sel = self._sel[key]
         R = torch.eye(3, device=D).repeat(len(ss.NAMES), 1, 1)
         t = torch.zeros(len(ss.NAMES), 3, device=D)
+        spin = look.get("spin", {})  # the thermos turned about its axis (it is round; only its look turns)
         for n, o in objects.items():
-            Rr = rfr[:3, :3] @ quat_R(o[3:])
+            Rr = rfr[:3, :3] @ quat_R(o[3:]) @ yaw_R(math.radians(spin.get(n, 0.0)))
             pr = rfr[:3, :3] @ o[:3] + rfr[:3, 3]
             R[OWNER[n]] = torch.tensor(Rr, device=D, dtype=torch.float32)
             t[OWNER[n]] = torch.tensor(pr - Rr @ np.array(self.cfg["objects"][n]["filmed_origin_m"]), device=D,
@@ -198,8 +204,9 @@ class ZedView:
             eye = (rfr @ np.array([-0.75, -1.05, 1.55, 1.0]))[:3]
             To = ss.look(eye, (rfr @ np.array([0.45, 0.05, 0.85, 1.0]))[:3])
             extra = self.robot.gaussians(Rb[sel], tb[sel], rfr, robot_look, eye)
-            io, _, _ = self.scene.render(To, self.Ko, OW, OH, R, t, hide=hide, extra=extra, mode="RGB")
-            return (io.clamp(0, 1) * 255).byte().cpu().numpy()
+            io, _, _ = self.scene.render(To, self.Ko, UP * OW, UP * OH, R, t, hide=hide, extra=extra, mode="RGB")
+            io = self.cv2.resize(io.clamp(0, 1).cpu().numpy(), (OW, OH), interpolation=self.cv2.INTER_AREA)
+            return (io * 255).astype(np.uint8)
         torso = body_names.index("torso_link")
         Rroll = np.eye(4)
         Rroll[:3, :3] = rpy(look.get("cam_roll", 0.0), 0.0, 0.0)
@@ -267,7 +274,10 @@ def main() -> None:
         contrast = rng.uniform(0.9, 1.1)
         noise = rng.uniform(0.004, 0.015)
         look = draw_look(rng)
-        draw = dict(head_deg=round(math.degrees(head), 2), cam_roll_deg=round(math.degrees(cam_roll), 2),
+        # the thermos is round, so its look may turn about its axis: the label and the logo anywhere, the side no
+        # frame of the video saw too
+        spin = {"thermos": float(rng.uniform(-180.0, 180.0))} if "thermos" in m["objects"] else {}
+        draw = dict(spin_deg={k: round(v, 1) for k, v in spin.items()}, head_deg=round(math.degrees(head), 2), cam_roll_deg=round(math.degrees(cam_roll), 2),
                     cam_shift_m=cam_shift.round(4).tolist(), image_delay_ticks=delay, gain=gain.round(3).tolist(),
                     offset=offset.round(3).tolist(), contrast=round(contrast, 3), noise=round(noise, 4),
                     robot=look)
@@ -287,7 +297,7 @@ def main() -> None:
         if done < a.observer:
             obs = imageio.get_writer(epj.with_name(epj.stem + "_observer.mp4"), fps=50 / a.stride, codec="libx264", macro_block_size=8,
                                      ffmpeg_params=["-crf", "22", "-pix_fmt", "yuv420p", "-preset", "fast"])
-            Ko = ss.cam(OW, OH, 62)
+            Ko = ss.cam(UP * OW, UP * OH, 62)
             # behind the robot's right shoulder, where the phone filmed from, looking at the table
             eye_o = (rfr @ np.array([-0.75, -1.05, 1.55, 1.0]))[:3]
             To = ss.look(eye_o, (rfr @ np.array([0.45, 0.05, 0.85, 1.0]))[:3])
@@ -304,7 +314,7 @@ def main() -> None:
             t = torch.zeros(len(ss.NAMES), 3, device=D)
             for i, n in enumerate(m["objects"]):
                 o = d["objects"][j, i]
-                Rr = rfr[:3, :3] @ quat_R(o[3:])
+                Rr = rfr[:3, :3] @ quat_R(o[3:]) @ yaw_R(math.radians(spin.get(n, 0.0)))
                 pr = rfr[:3, :3] @ o[:3] + rfr[:3, 3]
                 R[OWNER[n]] = torch.tensor(Rr, device=D, dtype=torch.float32)
                 t[OWNER[n]] = torch.tensor(pr - Rr @ origin[n], device=D, dtype=torch.float32)
@@ -317,11 +327,15 @@ def main() -> None:
             Twc[:3, :3] = Tc[:3, :3] @ OPTICAL
             Twc[:3, 3] = Tc[:3, 3]
             extra = robot.gaussians(Rall[j][sel], B[j, sel, :3], rfr, look, Twc[:3, 3])
+            eye = torch.tensor(Twc[:3, 3], device=D, dtype=torch.float32)
             if rgb_static is None:
-                eye = torch.tensor(Twc[:3, 3], device=D, dtype=torch.float32)
                 rgb_static = scene.sh_rgb(torch.nn.functional.normalize(scene.P - eye, dim=1))
+            rgb = rgb_static
+            if "thermos" in vis:  # the thermos' sheen follows it and the camera (cheap: its own Gaussians only)
+                rgb = rgb_static.clone()
+                rgb[scene.own == OWNER["thermos"]] = scene.thing_rgb(OWNER["thermos"], R, t, eye)
             im, _, _ = scene.render(torch.tensor(Twc, device=D, dtype=torch.float32), Kc, cw, ch, R, t, hide=hide,
-                                    rgb=rgb_static, extra=extra, mode="RGB")
+                                    rgb=rgb, extra=extra, mode="RGB")
             im = im.cpu().numpy()
             im = cv2.remap(im, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
             im = cv2.resize(im, (W, H), interpolation=cv2.INTER_AREA)
@@ -331,8 +345,9 @@ def main() -> None:
             writer.append_data(last)
             if obs is not None:
                 extra_o = robot.gaussians(Rall[j][sel], B[j, sel, :3], rfr, look, eye_o)
-                io, _, _ = scene.render(To, Ko, OW, OH, R, t, hide=hide, extra=extra_o, mode="RGB")
-                obs.append_data((io.clamp(0, 1) * 255).byte().cpu().numpy())
+                io, _, _ = scene.render(To, Ko, UP * OW, UP * OH, R, t, hide=hide, extra=extra_o, mode="RGB")
+                io = cv2.resize(io.clamp(0, 1).cpu().numpy(), (OW, OH), interpolation=cv2.INTER_AREA)
+                obs.append_data((io * 255).astype(np.uint8))
         writer.close()
         tmp.rename(out)
         if obs is not None:

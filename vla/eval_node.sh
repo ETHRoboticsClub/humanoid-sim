@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Closed-loop evaluation of a fine-tuned checkpoint on this node: the GR00T server (Isaac-GR00T's run_gr00t_server.py),
-# the ZED render server (render_server.py in the gsplat image) and eval_mj.py (Controls' MuJoCo G1 + SONIC).
+# Closed-loop evaluation of a fine-tuned checkpoint on this node: the GR00T server (serve.py: Isaac-GR00T's, with the
+# checkpoint's image crop), the head camera's render server (render_server.py in the gsplat image) and eval_mj.py
+# (Controls' MuJoCo G1 + SONIC).
 #   MODEL=~/ckpt/thermos/thermos TASKS="pick push_basket" EPISODES=20 VIDEO=4 OUT=~/eval/thermos bash vla/eval_node.sh
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" PYTHONUNBUFFERED=1
 MODEL=${MODEL:?}; OUT=${OUT:-$HOME/eval}; EPISODES=${EPISODES:-20}; VIDEO=${VIDEO:-4}; TASKS=${TASKS:-pick}
 EXTRA=${EXTRA:-}
 mkdir -p "$OUT"
-pkill -f run_gr00t_server.py 2> /dev/null
+pkill -f "[v]la/serve.py" 2> /dev/null
+pkill -f "[r]un_gr00t_server.py" 2> /dev/null
 sudo docker rm -f vla-render > /dev/null 2>&1
-(cd "$HOME/Isaac-GR00T" && nohup uv run python gr00t/eval/run_gr00t_server.py --model-path "$MODEL" \
+(cd "$HOME/Isaac-GR00T" && nohup uv run python "$HOME/sky_workdir/vla/serve.py" --model-path "$MODEL" \
   --embodiment-tag UNITREE_G1_SONIC --device cuda:0 --host 127.0.0.1 --port 5550 > "$OUT/server.log" 2>&1 &)
 sudo docker run -d --name vla-render --rm --gpus all --network host --shm-size 8g -v ~/room30k:/room30k:ro \
   -v ~/viz:/viz:ro -v ~/sky_workdir/vla:/vla --entrypoint bash r2s-splat \
@@ -27,5 +29,5 @@ for task in $TASKS; do
   ~/venv/bin/python vla/eval_mj.py --task "$task" --episodes "$EPISODES" --seed 9000 --video "$VIDEO" --out "$OUT" $EXTRA \
     2>&1 | grep -E "^EVAL|served|Traceback|Error" | tee "$OUT/eval_$task.log"
 done
-pkill -f run_gr00t_server.py
+pkill -f "[v]la/serve.py"
 sudo docker rm -f vla-render > /dev/null 2>&1

@@ -85,6 +85,7 @@ def main() -> None:
     from kinematics import Urdf
     from plan import plan_episode
     from scene import draw_scene
+    import policy_image
     from gen_mj import CLEAR_HAND_M, CLEAR_THERMOS_M, HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
     desc_dir = Path(args.desc)
@@ -124,7 +125,10 @@ def main() -> None:
     rsock = zmq.Context().socket(zmq.REQ)
     rsock.connect(args.render)
 
+    look = {}  # this episode's look for the renderer (the thermos' turn about its axis)
+
     def render(req):
+        req = {**req, "look": look}
         rsock.send(msgpack.packb(req, default=msgpack_numpy.encode))
         r = msgpack.unpackb(rsock.recv(), object_hook=msgpack_numpy.decode, raw=False)
         if "error" in r:
@@ -142,6 +146,7 @@ def main() -> None:
         physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
         physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
         prompt = str(rng.choice(PROMPTS[args.task]))
+        look = {"spin": {"thermos": float(rng.uniform(-180.0, 180.0))}} if "thermos" in placed else {}
         original = up.add_environment
 
         def add_env(spec, environment):
@@ -278,15 +283,14 @@ def main() -> None:
                     for i in range(L, len(vals)):
                         hand_plan[(side, tick + i)] = vals[i]
             if tick >= idle_ticks and ep < args.video and (tick - idle_ticks) % VIDEO_EVERY == 0:
-                # the ZED view and the scene at 25 fps, real time; the frames the policy was given get a green border
+                # the head camera and the scene at 25 fps, real time; what the policy's crop leaves out darkened
                 if (tick - idle_ticks) % int(HZ / 2.5) == 0:
                     f_ = np.array(img, dtype=np.uint8, copy=True)
-                    f_[:5], f_[-5:], f_[:, :5], f_[:, -5:] = (0, 220, 0), (0, 220, 0), (0, 220, 0), (0, 220, 0)
                 else:
                     k_img = max(tick - args.image_delay_ticks, 0)
                     f_ = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
                                      task=args.task, head_deg=args.head_deg))
-                frames_ego.append(f_)
+                frames_ego.append(policy_image.shade_outside(f_) if f_.shape[:2] == policy_image.SOURCE_HW else f_)
                 frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
                                               task=args.task, head_deg=args.head_deg, observer=True)))
             for s in SIDES:

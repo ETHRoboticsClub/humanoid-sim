@@ -20,13 +20,15 @@ Tasks at the hangar table filmed by phone (`real2sim/phone_room.py`, results/rea
 | Scene | `make_assets.py`: table, wall and objects' collision from the filmed room | laptop |
 | Physics | `gen_mj.py` (`plan.py`, `run_batch.sh`): Controls' MuJoCo G1 (ethrc_sim UnitreePlant) at 5 ms with SONIC (gear-sonic-v1.1, Controls' SonicRuntime) tracking scripted references | CPU (one SONIC thread per episode, ~2 GB each) |
 | Render | `render.py` (`splat_scene.py`, `robot_points.py`): the head camera, the OAK-D W's colour imager in the crown mount (640 x 400, 129 x 81 deg, the unit's calibration; v1-v3: the ZED Mini's left eye, 640 x 360), from the room's splat with the objects moved and the robot drawn as surface Gaussians, 25 frames a second | GPU, the gsplat image (`real2sim/splat/Dockerfile`) |
-| Dataset | `convert.py`: LeRobot v2.1 through GEAR-SONIC's exporter | CPU |
+| Dataset | `convert.py`: LeRobot v2.1 through GEAR-SONIC's exporter, the image cropped to the policy's view (`policy_image.py`) | CPU |
 | Fine-tune | `finetune.sh`: GR00T N1.7-3B at Isaac-GR00T 708617f (the commit Controls' wire is written against) | L40S (an L4 runs out of memory) |
-| Evaluate | `eval_mj.py` + `render_server.py` (`eval_node.sh`): the policy in the loop through Controls' GR00T wire, at 2.5 Hz with latency | GPU |
+| Evaluate | `eval_mj.py` + `render_server.py` (`eval_node.sh`): the policy (`serve.py`) in the loop through Controls' GR00T wire, at 2.5 Hz with latency | GPU |
 
 Nodes: `sky/node.sky.yaml` (CPU), `sky/gpu.sky.yaml` (renders, GR00T), then `gpu_setup.sh` as a job with the
 GH_TOKEN and HF_TOKEN secrets. `assets/robot_points.npz` (not in git) comes from `robot_points.py` on the description's
-MJCF (humanoid-urdf at gpu_setup.sh's pin). A second GPU node can take shards from their ends (`render.py --reverse`):
+MJCF (humanoid-urdf at gpu_setup.sh's pin); `assets/thermos_points.npz` (not in git) from `thermos_bake.py` on real2sim's
+outputs for the filmed room (its frames and the thermos' masks and fitted mesh). Neither is synced by Sky (gitignored):
+rsync `vla/assets` to the node. A second GPU node can take shards from their ends (`render.py --reverse`):
 each node skips the episodes whose video is already there.
 
 What each episode randomizes (from the run after v3; v3's in brackets):
@@ -48,6 +50,8 @@ What each episode randomizes (from the run after v3; v3's in brackets):
 - **Timing:** phase durations.
 - **Camera:** the head on its measured seat ±4 deg (the seat's and the mount's play), roll ±2 deg, place ±4 mm, the
   image 20-60 ms older than the joint state [the ZED with the head pitched 20 ±3 deg down, roll ±1 deg, 40-100 ms].
+- **Thermos:** its look turned about its axis, any angle (the run after v3; it is round, so only the look turns): the
+  label and the logo anywhere, and the side no frame of the video saw (its height's colour) [v1-v3: as filmed].
 - **Look:** the robot as the lab's G1 looks (Unitree's photos): matte black Dex3 hands, silver-grey anodised arms and
   torso with highlights, the wrist's clevises grey, the wrist roll motor's ring, the waist, pelvis, hip pitch, feet
   and head dark [v1-v3: wrist pitch and yaw links dark, waist grey]; their shades, the highlights and the light are
@@ -96,9 +100,20 @@ move the basket 6+ cm left, upright, at most 8 cm forward or back.
 - Frame rates: the robot's camera gives 30 Hz; the policy is given one image per query, 2.5 times a second, as the
   bridge queries it, and returns 40 frames (0.8 s) at 50 Hz. The training videos had a frame every 3 ticks (16.7 Hz),
   now every 2 (25 Hz); the review videos played 3x too fast (observer) or at 10 fps with the camera pane changing at
-  2.5 Hz (evaluation); both are now real time at 25 fps, the frames the policy got marked green.
+  2.5 Hz (evaluation); both are now real time at 25 fps. v1-v3's evaluation videos marked the policy's frames with a
+  green border, which flashed 2.5 times a second; gone since, and what the policy's crop leaves out is darkened instead.
 - The OAK-D W sees 129 x 81 deg: with the head upright the thermos stays in view through the carry, but the top third
-  of the image is above what the phone filmed (black, with stray Gaussians), where the robot will see the room.
+  of the image is above what the phone filmed (black, with stray Gaussians), where the robot will see the room. The
+  policy gets rows 150-399 of the 640 x 400 image (`policy_image.py`): the table, the things and the hands are below,
+  at the top of the carry only the thermos' lid goes above the cut. `convert.py` crops the training images, and
+  `serve.py` (Isaac-GR00T's server with the checkpoint's `vla_image.json`) crops what the bridge sends, so the robot
+  side is unchanged.
+- The thermos (v1-v3) was the fitted mesh's texture: the side no frame saw smeared into streaks, the steel band pink
+  from the basket and the screwdriver reflected in it, the lid's top speckled, and one flat colour from every side.
+  `thermos_bake.py` colours the mesh's samples from the frames themselves (a robust mean over the frames that see each
+  sample squarely: 125 frames, 11 per sample in the median), gives the band and the lid their neutral grey, and fits
+  how each height shines with the view (spherical harmonics of degree 2 per 4 mm of height, pooled round the axis), so
+  the paint's sheen and the band's glints follow the camera and the thermos may be turned.
 
 ## Results, v1 (2026-12-11, glue push, before the fixes above)
 
@@ -159,5 +174,9 @@ pushes with dec2c32's (rising first). Datasets, checkpoints, episodes, renders a
 - **Placement:** stand the robot with the table's edge 0.36-0.37 m ahead of the pelvis (nearer, the standing fingertips
   rest on the table), the objects as in the table above.
 - **SONIC bundle:** `gear-sonic-v1.1`, latent space `sonic.nvidia.com/v1.1`. The tokens are that decoder's; the low-latency bundle has another space.
-- **Server:** run the checkpoint with Isaac-GR00T's `run_gr00t_server.py --embodiment-tag UNITREE_G1_SONIC` on a GPU reachable from the robot.
+- **Server:** run the checkpoint with `vla/serve.py --model-path CKPT` (in Isaac-GR00T's venv) on a GPU reachable from
+  the robot: Isaac-GR00T's server, which crops the head camera's image as the training images were (the checkpoint's
+  `vla_image.json`; the bridge keeps sending the whole 640 x 400). v1-v3 have no crop and also run with
+  `run_gr00t_server.py --embodiment-tag UNITREE_G1_SONIC`. A checkpoint with a `vla_image.json` must not: it would see
+  the whole image.
 - **Registration:** register it as a `gr00t/v1` task policy and start it with RUN_TASK_POLICY over the running SONIC operation.

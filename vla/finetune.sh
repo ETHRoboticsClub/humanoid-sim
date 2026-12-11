@@ -17,3 +17,9 @@ NUM_GPUS=1 MAX_STEPS=$STEPS SAVE_STEPS=${SAVE_STEPS:-$((STEPS / 2))} USE_WANDB=0
   DATALOADER_NUM_WORKERS=${WORKERS:-6} uv run bash examples/finetune.sh --base-model-path "${BASE:-nvidia/GR00T-N1.7-3B}" \
   --dataset-path "$DATA" --embodiment-tag UNITREE_G1_SONIC --output-dir "$OUT" --experiment-name "$NAME" \
   --save-only-model
+rc=$?
+# the image crop the datasets were made with (convert.py) goes with the model, for serve.py
+if [ -f "${SETS[0]}/meta/vla_image.json" ]; then
+  for d in "$OUT/$NAME" "$OUT/$NAME"/checkpoint-*; do [ -d "$d" ] && cp "${SETS[0]}/meta/vla_image.json" "$d/"; done
+fi
+exit $rc

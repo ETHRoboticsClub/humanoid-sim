@@ -3,8 +3,9 @@
 real POSE-mode recordings, for Isaac-GR00T's unitree_g1_sonic embodiment (ego_view; leg/waist/arm/hand state and
 projected gravity; SONIC motion token and Dex3 hand joints as actions), the robot's GR00T bridge's contract.
 
-The ego view is the head camera's colour image at 640 x 400 (render.py; v1-v3: the ZED's 640 x 360), not upstream's
-480 x 640: the feature says so. Sim fields
+The ego view is the head camera's colour image at 640 x 400 (render.py; v1-v3: the ZED's 640 x 360) cropped to what the
+policy sees (policy_image.py: rows 150-399, 640 x 250), not upstream's 480 x 640: the feature says so, and the dataset's
+meta/vla_image.json names the crop (finetune.sh puts it next to the checkpoint, serve.py crops with it). Sim fields
 with no teleop source are filled as the exporter fills a missing stream (zero SMPL, identity body quaternion).
 
     python vla/convert.py RUN_DIR [RUN_DIR ...] --out OUT_DATASET --wbc ~/wbc [--all]
@@ -19,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import policy_image  # noqa: E402
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -40,7 +43,8 @@ def main() -> None:
 
     rm = get_g1_robot_model()
     features = get_features_sonic_vla(rm)
-    features["observation.images.ego_view"]["shape"] = [400, 640, 3]
+    t, b, l, r = policy_image.CROP_TBLR
+    features["observation.images.ego_view"]["shape"] = [b - t, r - l, 3]
     modality = get_modality_config_sonic_vla(rm)
     info = rm.supplemental_info
     metas = [m for r in args.raw for m in sorted(Path(r).rglob("ep_*.json"))
@@ -61,7 +65,7 @@ def main() -> None:
         meta = json.loads(mpath.read_text())
         ep = np.load(mpath.with_suffix(".npz"))
         n = len(ep["t"])
-        frames = [f for f in imageio.get_reader(mpath.with_name(mpath.stem + "_ego.mp4"))]
+        frames = [policy_image.crop(f[..., :3]) for f in imageio.get_reader(mpath.with_name(mpath.stem + "_ego.mp4"))]
         if len(frames) < n:
             frames = [frames[0]] * (n - len(frames)) + frames
         bi = [meta["names_body"].index(j) for j in body_order]
@@ -105,6 +109,7 @@ def main() -> None:
         written.append(f"{mpath.parent.parent.name}/{mpath.parent.name}/{meta['episode']}")
         print(f"{mpath.parent.name} episode {meta['episode']}: {n} frames, {meta['prompt']!r}", flush=True)
     exporter.stop_video_writers() if hasattr(exporter, "stop_video_writers") else None
+    (Path(args.out) / "meta" / "vla_image.json").write_text(json.dumps(policy_image.spec(), indent=1))
     print(json.dumps({"episodes": len(written), "out": args.out}))
 
 

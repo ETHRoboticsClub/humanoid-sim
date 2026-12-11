@@ -35,7 +35,8 @@ def main() -> None:
         try:
             img = view.frame(np.asarray(req["bodies"]), list(req["body_names"]),
                              {k: np.asarray(v) for k, v in req["objects"].items()}, np.asarray(req["rfr"]),
-                             req["task"], math.radians(float(req["head_deg"])), observer=bool(req.get("observer")))
+                             req["task"], math.radians(float(req["head_deg"])), look=req.get("look"),
+                             observer=bool(req.get("observer")))
             sock.send(msgpack.packb({"image": img}, default=msgpack_numpy.encode))
         except Exception as e:  # noqa: BLE001
             sock.send(msgpack.packb({"error": repr(e)}, default=msgpack_numpy.encode))
