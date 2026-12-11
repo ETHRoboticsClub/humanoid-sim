@@ -56,12 +56,16 @@ What each episode randomizes:
 
 No falls in any of them.
 
-**Policy:** GR00T N1.7-3B fine-tuned on pick + push for 6000 steps at batch 32 on one L40S (82 min, loss 1.32 to 0.05). Closed loop in `eval_mj.py`, through Controls' GR00T wire with the hand state as the exporter writes it (Controls #596). Seeds 9000+, never trained on.
+**Policy:** GR00T N1.7-3B fine-tuned on pick + push for 6000 steps at batch 32 on one L40S (82 min, loss 1.32 to 0.05),
+then 2000 more steps on pick + walk-up for the walking model (loss 0.034). Closed loop in `eval_mj.py`, through Controls' GR00T wire with the hand state as the exporter writes it (Controls #596). Seeds 9000+, never trained on.
 
-| Task | Success | Partial |
-|---|---|---|
-| thermos into the basket | 2 / 10 | lifted it 7 / 10 |
-| glue pushed 4+ cm left | 4 / 10 | glue moved 8 / 10 |
+| Task | Model | Success | Partial |
+|---|---|---|---|
+| thermos into the basket | pick + push | 5 / 20 (two runs of 10) | lifted it 12 / 20 |
+| glue pushed 4+ cm left | pick + push | 4 / 10 | glue moved 8 / 10 |
+| walk up 0.6-1.0 m, then thermos into the basket | + 2000 steps on pick + walk-up | 1 / 10 | lifted it 4 / 10 |
+
+No falls in any evaluation. The policy is sampled, so repeated runs on the same seeds differ.
 
 With the wire's old hand-state order (thumb, middle, index) the same model scored 0 / 30. It got the finger readings
 shuffled, and its first reach collapsed (open-loop token error 0.15 against 0.02-0.08 otherwise). Replaying a recorded
@@ -72,7 +76,12 @@ token stream through SONIC's latent input reproduces the episode to 1-3 deg, so 
 - **Fill patches:** where hidden objects stood in the splat there are pale patches, visible in the push view.
 - **Robot colours:** the robot's look is randomized, not yet matched to ZED frames of the real arms.
 
+Checkpoints, datasets, raw episodes and evaluation videos: `s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-11/`
+(`ckpt/pickpush/pickpush`, `ckpt/walkft/walkft/checkpoint-2000`, `ds/{pick,push,walk}`, `data/`, `eval/`).
+
 ## Deploying
+
+- **Wire fix first:** Controls #596 must be merged first. Before it, the robot's bridge sends the hand state in another order than every unitree_g1_sonic dataset has.
 
 - **Camera:** `ETHRC_CAMERA_ZED_LEFT_COLOR=1` in the G1's unit env. The bridge needs a colour stream; humanoid-sim #195 does the same in the sim.
 - **Head:** lock the head at 20 deg down.
