@@ -52,6 +52,7 @@ class Prop:
     rgb: tuple[float, float, float] = (0.85, 0.12, 0.10)
     usd: str | None = None
     size_m: tuple[float, float, float] | None = None
+    table_top_m: float = TABLE_TOP_M
 
     @classmethod
     def from_file(cls, path: Path) -> Prop:
@@ -64,7 +65,7 @@ class Prop:
     @property
     def start_m(self) -> tuple[float, float, float]:
         """Its centre at the start, world frame."""
-        return (self.xy_m[0], self.xy_m[1], TABLE_TOP_M + self.height_m / 2 + self.drop_m)
+        return (self.xy_m[0], self.xy_m[1], self.table_top_m + self.height_m / 2 + self.drop_m)
 
     def free_object(self) -> dict:
         """Its entry in an objects file (``world/objects.py``, ``WorldObjects.load``)."""

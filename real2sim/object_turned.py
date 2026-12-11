@@ -1,5 +1,5 @@
-"""A cup's textured mesh without a mesh generator: object_fit.py's turned profile, hollowed to a wall thickness, its
-colours averaged from the frames. For round objects without a handle; SAM 3D Objects covers the rest.
+"""A cup's textured mesh without a mesh generator: object_fit.py's turned profile, hollowed to a wall thickness (or
+closed, a bottle: no inside, a lid across the top), its colours averaged from the frames. For round objects without a handle; SAM 3D Objects covers the rest.
 
 The surface is one closed profile turned about the axis: base centre, base edge, up the outside, over the rim, down the
 inside, floor centre. The texture follows it (u the angle, v the distance along the profile). A texel takes the colours
@@ -15,7 +15,8 @@ import math
 import numpy as np
 
 
-def profile(radii: np.ndarray, height: float, wall: float, floor: float, n: int = 48) -> tuple[np.ndarray, dict]:
+def profile(radii: np.ndarray, height: float, wall: float, floor: float, n: int = 48,
+            closed: bool = False) -> tuple[np.ndarray, dict]:
     """The closed profile [k, 2] of (radius, height above the base), and where its inside starts."""
     from scipy.interpolate import PchipInterpolator
 
@@ -23,6 +24,8 @@ def profile(radii: np.ndarray, height: float, wall: float, floor: float, n: int 
     r = PchipInterpolator(u, radii)
     z = np.linspace(0, height, n)
     outside = np.column_stack([r(z), z])
+    if closed:
+        return np.concatenate([[[0.0, 0.0]], outside, [[0.0, height]]]), {"inside_from": n + 1, "rim_radius": 0.0}
     zi = np.linspace(height, floor, n)
     inside = np.column_stack([np.maximum(r(zi) - wall, 0.2 * radii.min()), zi])
     path = np.concatenate([[[0.0, 0.0]], outside, inside, [[0.0, floor]]])

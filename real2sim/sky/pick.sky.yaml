@@ -6,7 +6,9 @@
 #   sky exec r2s-pick -d --env STAGES="picks summary" --secret GH_TOKEN="$(gh auth token)" real2sim/sky/pick.sky.yaml
 # STAGES="layers composite" checks Kit's splat against a gsplat render composited by depth (real2sim/sim/composite.py).
 # A fitted object instead of the can: OBJECT, a folder with object_usd.py's files (s3://..., or a path on the node that
-# a file mount puts there), and GRIP, pick_plan.py's Grip fields for it, as JSON.
+# a file mount puts there), and GRIP, pick_plan.py's Grip fields for it, as JSON. A room filmed by phone instead of the
+# hangar: ROOM, a folder (the same way) with phone_room.py's room.json and the room's splat as splat.ply, HEADING_DEG
+# and REACH (run_station.sh).
 # RTX needs RT cores (L4, L40S); Kit wants 32 GB of host memory. Results: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/
 # real2sim-pick/<RUN_ID>/ (post.sh prints presigned links to the videos and stills).
 name: real2sim-pick
@@ -32,6 +34,9 @@ envs:
   RUN_ID: ""
   OBJECT: ""
   GRIP: ""
+  ROOM: ""
+  HEADING_DEG: "0"
+  REACH: "0.42,-0.12"
   # On a failure the job waits this long (s) before it ends, so a fixed job can be queued with sky exec and this one
   # cancelled without the cluster going idle and down (and the images built again).
   HOLD_ON_FAIL_S: "1200"
@@ -63,16 +68,21 @@ run: |
   git -C "$HOME/humanoid-urdf" checkout -q "$URDF_PIN"
   mkdir -p outputs "$HOME/cache/kit" "$HOME/cache/warp" "$HOME/cache/nvidia" "$HOME/cache/nv" "$HOME/cache/hsim" \
     "$HOME/outputs" third_party/humanoid-urdf
-  rm -rf "$HOME/object" && mkdir -p "$HOME/object"
-  case "$OBJECT" in
-    "") ;;
-    s3://*) "$HOME/awsv/bin/aws" s3 sync --only-show-errors "$OBJECT" "$HOME/object" || exit 1 ;;
-    *) cp -r "$OBJECT/." "$HOME/object/" || exit 1 ;;
-  esac
+  rm -rf "$HOME/object" "$HOME/pick_room" && mkdir -p "$HOME/object" "$HOME/pick_room"
+  fetch() {  # FROM (a folder here or on S3, or nothing) TO
+    case "$1" in
+      "") ;;
+      s3://*) "$HOME/awsv/bin/aws" s3 sync --only-show-errors "$1" "$2" ;;
+      *) cp -rL "$1/." "$2/" ;;
+    esac
+  }
+  fetch "$OBJECT" "$HOME/object" && fetch "$ROOM" "$HOME/pick_room" || exit 1
   # Outputs live on the host's home, so a new job (a re-synced workdir) keeps the station and the asset.
   sudo docker run --rm --gpus all --network host --ipc host \
     -e NVIDIA_DRIVER_CAPABILITIES=all -e N="$N" -e STAGES="$STAGES" -e OUT=outputs/real2sim -e HANGAR=/data/hangar \
     -e OBJECT="${OBJECT:+/data/object/prop.json}" -e GRIP="$GRIP" -v "$HOME/object":/data/object:ro \
+    -e ROOM="${ROOM:+/data/pick_room}" -e HEADING_DEG="$HEADING_DEG" -e REACH="$REACH" \
+    -v "$HOME/pick_room":/data/pick_room:ro \
     -v "$PWD":/workspace/humanoid-sim -v "$HOME/humanoid-urdf":/workspace/humanoid-sim/third_party/humanoid-urdf:ro \
     -v "$HOME/outputs":/workspace/humanoid-sim/outputs -v /data/hangar:/data/hangar:ro \
     -v "$HOME/cache/kit":/opt/isaaclab-venv/lib/python3.12/site-packages/isaacsim/kit/cache -v "$HOME/cache/warp":/cache/warp \

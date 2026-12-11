@@ -772,7 +772,7 @@ def turned_visual(args, K, size, frames, views, tf: TurnedFit, x):
     from PIL import Image
 
     h = tf.height(x)
-    path, info = cup.profile(tf.radii(x), h, args.wall_mm / 1000, args.floor_mm / 1000)
+    path, info = cup.profile(tf.radii(x), h, args.wall_mm / 1000, args.floor_mm / 1000, closed=args.closed)
     base = np.array([x[1], x[2], tf.support_z])
     tex, seen = cup.bake(args.data, views, {f["file"]: f["sharpness"] for f in frames}, K, size, path, info, base, h)
     if args.white > 0:
@@ -819,6 +819,7 @@ def main() -> int:
                          "exported when it fits the masks better than the SAM 3D meshes, or without any")
     ap.add_argument("--wall-mm", type=float, default=4.0, help="the turned cup's wall (an assumption: not measured)")
     ap.add_argument("--floor-mm", type=float, default=6.0, help="the turned cup's floor (an assumption)")
+    ap.add_argument("--closed", action="store_true", help="the turned object is closed at the top, a bottle, not a cup")
     ap.add_argument("--white", type=float, default=0.0, metavar="REFLECTANCE",
                     help="white-balance the turned cup's texture: its brightest 2 %% are something white of this "
                          "reflectance (0.8 for glazed ceramic); 0 keeps the colours as filmed, room light and all")
@@ -945,7 +946,8 @@ def main() -> int:
                 export_mesh(c["scene"], M, origin, out / "mesh.glb")
                 solid, source = tm_world if tm_world.is_volume else tm_world.convex_hull, c["glb"].name
             else:
-                solid, source = visual, f"turned profile, {args.wall_mm:g} mm wall (assumed)"
+                solid, source = visual, ("turned profile, closed" if args.closed
+                                         else f"turned profile, {args.wall_mm:g} mm wall (assumed)")
                 entry["texture_seen"] = round(texture_seen, 3)
                 visual.apply_translation(-origin)
                 visual.export(str(out / "mesh.glb"))

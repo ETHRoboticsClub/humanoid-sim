@@ -27,7 +27,7 @@ for p in "$DATA"/*; do data_mounts+=(-v "$(readlink -f "$p")":"$p":ro); done
 if [ "$rc" = 0 ]; then
   sudo docker run --rm --gpus all --ipc host -e DATA="$DATA" -e OUT=/out -e STEPS="${STEPS:-30000}" \
     -e EVAL_STEPS="${EVAL_STEPS:-}" -e CAMERA_ROTATION_DEG="${CAMERA_ROTATION_DEG:-0 0 0}" -e INIT_PLY="${INIT_PLY:-}" \
-    -e DEPTH_LOSS="${DEPTH_LOSS:-0}" \
+    -e DEPTH_LOSS="${DEPTH_LOSS:-0}" -e MASKS="${MASKS:-}" -e GROW_PX="${GROW_PX:-10}" \
     -v "$PWD":/workspace:ro "${data_mounts[@]}" -v "$OUT":/out -w /workspace r2s-splat bash real2sim/splat/train.sh \
     || rc=1
 fi
@@ -51,7 +51,7 @@ meta() { curl -s -m 2 -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.
 peak=$(awk -F', ' 'BEGIN{m=0} $2+0>m{m=$2+0} END{print m}' "$OUT/gpu.csv")
 cat > "$OUT/node.json" <<EOF
 {"name": "$NAME", "rc": $rc, "steps": "${STEPS:-30000}", "camera_rotation_deg": "${CAMERA_ROTATION_DEG:-0 0 0}",
- "init_ply": "${INIT_PLY:-}", "depth_loss": "${DEPTH_LOSS:-0}",
+ "init_ply": "${INIT_PLY:-}", "depth_loss": "${DEPTH_LOSS:-0}", "masks": "${MASKS:-}",
  "train_job_s": $((t1 - t0)), "peak_gpu_memory_mib_nvidia_smi": $peak,
  "gpu": "$(nvidia-smi --query-gpu=name --format=csv,noheader)", "instance_type": "$(meta instance-type)",
  "lifecycle": "$(meta instance-life-cycle)", "zone": "$(meta placement/availability-zone)",
