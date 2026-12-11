@@ -45,6 +45,8 @@ CLEAR_THERMOS_M, CLEAR_HAND_M = 0.20, 0.15
 # A clean pick: the thermos moves at most 3 cm before the lift (the 12-11 batch: 35 of 39 under 2.2 cm, four 3.8-5.2 cm)
 # and tilts at most 25 degrees in the hand.
 SHOVE_MAX_M, TILT_HELD_MAX_DEG = 0.03, 25.0
+# what the right hand may touch in each task (gen_mj's clean-contact filter)
+TOUCH_OK = {"pick": "thermos", "push_basket": "basket"}
 
 
 def _tilt_deg(q) -> float:
@@ -241,6 +243,40 @@ def main() -> None:
         hand_ids = [i for i in range(model.nbody) if "_hand_" in model.body(i).name or "wrist_yaw" in model.body(i).name]
         robot_bodies = [i for i in range(1, model.nbody) if model.body(i).name not in placed]
         obj_ids = {n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) for n in placed}
+        # clean contacts: the robot may touch the floor with its feet and the task's object with its right hand, and
+        # nothing else (the table, its legs, the wall, the other object, itself); any penetration counts
+        robot_set = set(robot_bodies)
+        obj_by_body = {b: n for n, b in obj_ids.items()}
+        touch_ok = TOUCH_OK[args.task]
+        floor_geoms = {gi for gi in range(model.ngeom) if model.geom_type[gi] == mujoco.mjtGeom.mjGEOM_PLANE}
+        touches = {}
+
+        def touch_check(phase: str) -> None:
+            for c in data.contact[:data.ncon]:
+                if c.dist >= 0.0:
+                    continue
+                b1, b2 = int(model.geom_bodyid[c.geom1]), int(model.geom_bodyid[c.geom2])
+                if b1 not in robot_set:
+                    b1, b2 = b2, b1
+                if b1 not in robot_set:
+                    continue
+                n1 = model.body(b1).name
+                if b2 in robot_set:
+                    n2 = model.body(b2).name
+                    if "wrist" in n1 and "wrist" in n2 and n1.split("_")[0] == n2.split("_")[0]:
+                        continue  # the wrist links' convex hulls overlap in every pose (not a real touch)
+                    key = " x ".join(sorted((n1, n2)))
+                elif b2 in obj_by_body:
+                    if obj_by_body[b2] == touch_ok and (n1.startswith("right_hand_") or n1 == "right_wrist_yaw_link"):
+                        continue
+                    key = f"{n1} x {obj_by_body[b2]}"
+                else:
+                    floor = c.geom1 in floor_geoms or c.geom2 in floor_geoms
+                    if floor and "ankle_roll" in n1:
+                        continue
+                    key = f"{n1} x {'floor' if floor else 'table/wall'}"
+                if -c.dist > touches.get(key, (0.0, ""))[0]:
+                    touches[key] = (float(-c.dist), phase)
         substeps = round(runtime.dt / DT)
 
         def state(t_ns):
@@ -383,8 +419,8 @@ def main() -> None:
         P0 = pelvis_T.copy()
         tags = plan.info["tags"]
         # closed loop: re-solve the arm from the measured pelvis every 10 ticks while the hand goes down to the grip
-        # (until it closes) and once before the drop, then play the rest from there
-        CLOSE_LOOP = {"descend": len(tags), "lower": len(tags), "sweep": len(tags)}
+        # (until it closes), while it lowers the thermos and while it pushes, then play the rest from there
+        CLOSE_LOOP = {"descend": len(tags), "lower": len(tags), "sweep": len(tags), "push": len(tags)}
         rec = {k: [] for k in ("t", "q_body", "dq_body", "q_hand_left", "q_hand_right", "target_body",
                                "target_hand_left", "target_hand_right", "token", "base_quat_wxyz", "base_pos",
                                "ang_vel_b", "init_base_quat", "init_ref_quat", "ref_body", "objects", "bodies")}
@@ -461,6 +497,7 @@ def main() -> None:
             rec["objects"].append([np.r_[data.xpos[obj_ids[n]], data.xquat[obj_ids[n]]] for n in placed])
             rec["bodies"].append(np.c_[data.xpos[robot_bodies], data.xquat[robot_bodies]])
             tick(body, fingers)
+            touch_check(tags[min(k, len(tags) - 1)])
             t_ns += int(1e9 / HZ)
             R = data.xmat[pelvis].reshape(3, 3)
             tilt_max = max(tilt_max, float(np.degrees(np.arccos(np.clip(R[2, 2], -1, 1)))))
@@ -488,6 +525,10 @@ def main() -> None:
                 ok, why = False, f"thermos shoved {100 * clean['shove_m']:.1f} cm by the grasp"
             elif ok and clean["tilt_held_deg"] > TILT_HELD_MAX_DEG:
                 ok, why = False, f"thermos tilted {clean['tilt_held_deg']:.0f} deg in the hand"
+        clean["touch"] = {k_: [round(1000 * d_, 1), ph_] for k_, (d_, ph_) in touches.items()}
+        if ok and touches:
+            k_ = max(touches, key=lambda x: touches[x][0])
+            ok, why = False, f"touched: {k_} ({1000 * touches[k_][0]:.1f} mm, {touches[k_][1]})"
         meta = dict(episode=ep, task=args.task, prompt=str(rng.choice(PROMPTS[args.task])), success=bool(ok), why=why,
                     fell=z_min < 0.55, pelvis_tilt_max_deg=round(tilt_max, 1), frames=len(rec["t"]),
                     zed_clearance_m={k: round(v, 3) for k, v in clear.items() if v < 9.0}, clean=clean,

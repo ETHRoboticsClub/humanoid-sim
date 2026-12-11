@@ -204,7 +204,8 @@ def main() -> None:
     p.add_argument("--only-success", action="store_true")
     p.add_argument("--observer", type=int, default=0, help="episodes that also get a third-person video")
     p.add_argument("--limit", type=int, default=0)
-    p.add_argument("--stride", type=int, default=3, help="render every stride-th tick, each frame held for stride ticks")
+    p.add_argument("--stride", type=int, default=2, help="render every stride-th tick, each frame held for stride ticks "
+                   "(2: 25 Hz images, the ZED gives 30)")
     p.add_argument("--shard", default="0/1", help="i/n: this process renders every n-th episode from the i-th")
     a = p.parse_args()
     import cv2
@@ -259,7 +260,7 @@ def main() -> None:
                                     ffmpeg_params=["-crf", "20", "-pix_fmt", "yuv420p", "-preset", "fast"])
         obs = None
         if done < a.observer:
-            obs = imageio.get_writer(epj.with_name(epj.stem + "_observer.mp4"), fps=50, codec="libx264", macro_block_size=8,
+            obs = imageio.get_writer(epj.with_name(epj.stem + "_observer.mp4"), fps=50 / a.stride, codec="libx264", macro_block_size=8,
                                      ffmpeg_params=["-crf", "22", "-pix_fmt", "yuv420p", "-preset", "fast"])
             Ko = ss.cam(OW, OH, 62)
             # behind the robot's right shoulder, where the phone filmed from, looking at the table

@@ -43,11 +43,13 @@ class Plan:
         the pelvis's present frame), seeded from ``q_now``: closes the loop on where SONIC's hips went."""
         seed = dict(self.rest)
         seed.update(q_now)
+        tags = self.info.get("tags", [])
         for k in range(k0, min(k1, len(self.tools))):
             T = self.tools[k]
             if T is None:
                 continue
-            q, pe, re = self.ik.solve(corr @ T, seed, rest=self.rest, weights=WAIST_COST)
+            transit = k < len(tags) and tags[k] in TRANSIT
+            q, pe, re = self.ik.solve(corr @ T, seed, rest=self.rest, weights=WAIST_COST, iterations=30 if transit else 200)
             seed = q
             for j in ARM_JOINTS:
                 self.body[j][k] = q[j]
@@ -61,9 +63,14 @@ def _segments(phases: list[tuple[str, float]]) -> list[tuple[str, float, float]]
     return out
 
 
-def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None):
-    """Targets per tick: the tool (grip point in the palm) along tool_at(phase, s), the right hand along hand_at."""
+def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, linear=(), pitch_max=None):
+    """Targets per tick: the tool (grip point in the palm) along tool_at(phase, s), the right hand along hand_at. s eases
+    in and out of each phase (quintic), except in the ``linear`` phases, which shape their own motion across phases."""
     ik = FrameIK(urdf, PALM_LINK, ARM_JOINTS, tool=transform(p=grip.point_in_palm))
+    # the waist may not lean back past BACK_LEAN_MAX: the IK otherwise leant it back 12-20 deg whenever the hand came
+    # up near the body (the reach, the approach, the way home), and the camera on the head looked at the wall
+    ik.lower = np.array(ik.lower, dtype=float)
+    ik.lower[list(ik.joints).index("waist_pitch_joint")] = -BACK_LEAN_MAX
     rest = dict(home)
     seed = dict(home)
     segs = _segments(phases)
@@ -72,27 +79,50 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None):
     worst = [0.0, 0.0, ""]  # position and rotation error, and the phase of the worst position error
     arm, hands, tags, tools = [], [], [], []
     start = np.array([home[j] for j in ARM_JOINTS])
-    first = None
+    end = start.copy()  # where the right arm comes home to: RELAXED
+    for k_, v in RELAXED.items():
+        if f"right_{k_}" in ARM_JOINTS:
+            end[ARM_JOINTS.index(f"right_{k_}")] = -v if "roll" in k_ else v
     last_arm = start
+    q_relax = dict(home)
+    q_relax.update(zip(ARM_JOINTS, end))
+    T_relax = ik.pose(q_relax)
+    # the IK's rest posture is the relaxed arm: with SONIC's standing arm there it bent the elbow less and leant the
+    # waist back up to 18 deg to bring the hand home (the 12-11 pilot)
+    rest = dict(q_relax)
+    T_first = tool_at("__first__", 0.0)
+
+    def bridge(s, back):
+        """The hand between the relaxed arm and the first tool pose: on the way out it rises before it comes forward
+        and keeps its fingers down until it is over the table's height, on the way home the other way round. (In one
+        straight line, turning as it went, the level fingers of the push grip touched the table's edge in 80 of 158
+        pushes; the waist may not lean back to help, BACK_LEAN_MAX.)"""
+        u = 1.0 - s if back else s  # progress from the relaxed arm to the first tool pose
+        wz, wxy, wr = quintic(min(u / 0.75, 1.0)), quintic(max((u - 0.25) / 0.75, 0.0)), quintic(max((u - 0.3) / 0.7, 0.0))
+        p = T_relax[:3, 3].copy()
+        p[:2] += (T_first[:2, 3] - T_relax[:2, 3]) * wxy
+        p[2] += (T_first[2, 3] - T_relax[2, 3]) * wz
+        return transform(_slerp(T_relax[:3, :3], T_first[:3, :3], wr), p)
     for k in range(n):
         t = k / HZ
         name, t0, t1 = next(((a, b, c) for a, b, c in segs if b <= t < c), segs[-1])
-        s = quintic((t - t0) / max(t1 - t0, 1e-9))
+        lin = min(max((t - t0) / max(t1 - t0, 1e-9), 0.0), 1.0)
+        s = lin if name in linear else quintic(lin)
         target = tool_at(name, s)
-        if target is None:  # joint-space move from home to the first tool pose (or back)
-            if first is None:
-                first_tool = tool_at("__first__", 0.0)
-                q1, pe, re = ik.solve(first_tool, dict(home), rest=rest, weights=WAIST_COST)
-                first = np.array([q1[j] for j in ARM_JOINTS])
-                seed = q1
-            back = name.startswith("home")
-            a = (start + (first - start) * s) if not back else (last_arm + (start - last_arm) * s)
+        if target is None and name in ("reach", "home"):
+            target = bridge(s, back=name.startswith("home"))
+        if target is None:  # joint-space: the settle, from SONIC's standing arm to the relaxed one
+            a = start + (end - start) * s  # (it went to the first tool pose here before: a jerk at the start)
             q = dict(seed)
             q.update(zip(ARM_JOINTS, a))
+            seed = dict(q)
         else:
-            q, pe, re = ik.solve(target, seed, rest=rest, weights=WAIST_COST)
-            if q["waist_pitch_joint"] > WAIST_PITCH_MAX:
-                pe = max(pe, 0.02 + q["waist_pitch_joint"] - WAIST_PITCH_MAX)  # a plan that needs more lean is refused
+            q, pe, re = ik.solve(target, seed, rest=rest, weights=WAIST_COST, iterations=40 if name in TRANSIT else 200)
+            cap = WAIST_PITCH_MAX if pitch_max is None else pitch_max
+            if q["waist_pitch_joint"] > cap:
+                pe = max(pe, 0.02 + q["waist_pitch_joint"] - cap)  # a plan that needs more lean is refused
+            if name in TRANSIT:  # on the way between places a few cm off the straight line do no harm
+                pe, re = max(pe - 0.035, 0.0), max(re - 0.1, 0.0)
             if pe > worst[0]:
                 worst[2] = name
             worst[0], worst[1] = max(worst[0], pe), max(worst[1], re)
@@ -106,8 +136,25 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None):
     body = {j: np.full(n, home[j]) for j in names}
     for c, j in enumerate(ARM_JOINTS):
         body[j] = _smooth(arm[:, c])
+    ramp = np.array([quintic(min(k / HZ / RELAX_S, 1.0)) for k in range(n)])
+    for k_, v in RELAXED.items():
+        if f"left_{k_}" in body:
+            body[f"left_{k_}"] = home[f"left_{k_}"] + (v - home[f"left_{k_}"]) * ramp
     hand_r = np.array(hands)
     return np.arange(n) / HZ, body, {"left": np.zeros((n, 7)), "right": hand_r}, worst, tags, tools, ik, rest
+
+
+def _slerp(A: np.ndarray, B: np.ndarray, w: float) -> np.ndarray:
+    """The rotation w of the way from A to B (about the axis of A^T B)."""
+    Rr = A.T @ B
+    c = min(max((np.trace(Rr) - 1.0) / 2.0, -1.0), 1.0)
+    ang = math.acos(c)
+    if ang < 1e-6:
+        return A.copy()
+    axis = np.array([Rr[2, 1] - Rr[1, 2], Rr[0, 2] - Rr[2, 0], Rr[1, 0] - Rr[0, 1]]) / (2.0 * math.sin(ang))
+    K = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    a = w * ang
+    return A @ (np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K)
 
 
 def _smooth(v: np.ndarray, sigma: float = 2.0) -> np.ndarray:
@@ -128,19 +175,50 @@ def _yaw(R):
 # The closed hand drives each finger to its joint limit: the drives' P gain then squeezes harder than pick_plan.py's
 # targets (15 of 21 picks against 11 of 18 in the 12-11 sweep, both with elliptic friction).
 PICK = dict(palm_x=0.10, palm_y=0.06, height=0.14, approach=0.18, close_s=1.0, squeeze_s=0.5,
-            closed=(0.0, -1.047, -1.745, 1.571, 1.745, 1.571, 1.745), wobble_m=0.03, wobble_p=0.5)
+            closed=(0.0, -1.047, -1.745, 1.571, 1.745, 1.571, 1.745), wobble_m=0.03, wobble_p=0.5,
+            lift_clear=(0.03, 0.045), release_below=(0.05, 0.07), drop_near=(0.04, 0.08), drop_side=(0.02, 0.05),
+            drop_inset=0.085, pitch=(0.15, 0.3))
+# Where the hand passes between the robot's side and the table (pelvis frame; z above the table top): the relaxed arm
+# holds the hand under the table's height, so it rises behind the table's edge first, crosses the edge 18 cm above the
+# top, and comes back the same way (plan._play's bridge). The table's edge is 0.36 m ahead of the pelvis
+# (make_assets.py). Nearer the body (0.24 m) the arm needed the waist to lean back up to 20 deg.
+READY = (0.32, -0.20, 0.18)
+BACK_LEAN_MAX = 0.06  # rad: how far the IK may lean the waist back
+TRANSIT = ("reach", "approach", "retreat", "withdraw", "home")  # phases whose tool path is only a way between places
+# The idle left arm, and the right one at the end: further out and down than SONIC's standing arms, whose fingertips are
+# 0.28-0.30 m ahead at the table's height. Held that way, a hand touched the table's edge when the waist leant and the
+# left thumb the left hip when it turned (the 12-11 pilot). Left side; the right's roll is negated.
+RELAXED = {"shoulder_pitch_joint": 0.2, "shoulder_roll_joint": 0.35, "elbow_joint": 0.9}
+RELAX_S = 0.8  # the arms' move into it, from the start (the settle phase)
+
+
+def _inset(p, poly):
+    """How far the point p (xy) is inside the convex polygon poly (corners in order, either way round): the least
+    distance to its edges, negative outside."""
+    n = len(poly)
+    area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))
+    sign = 1.0 if area > 0 else -1.0
+    out = []
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        e = b - a
+        out.append(sign * (e[0] * (p[1] - a[1]) - e[1] * (p[0] - a[0])) / np.linalg.norm(e))
+    return min(out)
 
 
 def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     o = {**PICK, **(opts or {})}
     th, bk = objs["thermos"], objs["basket"]
     o_bk = cfg["objects"]["basket"]
+    rim_h = o_bk["rim_m"]
     # Higher than the Isaac pick's 9 cm and the fingers tipped down: at half a metre the arm then reaches the thermos
-    # with a lean of about 0.1 rad instead of 0.25 (plan_sweep.py), and the grip is near its centre of mass.
+    # with a lean of about 0.1 rad instead of 0.25 (plan_sweep.py), and the grip is near its centre of mass. It is
+    # carried with its foot 3-4.5 cm over the rim (no higher than it needs) and let go with its foot 5-7 cm below the
+    # rim, the hand still clear above it: a drop of about 15 cm onto the basket's floor instead of 25.
     grip = Grip(point_in_palm=(o["palm_x"], o["palm_y"] + rng.uniform(-0.005, 0.005), 0.0),
-                yaw_rad=-0.3 + rng.uniform(-0.1, 0.1), pitch_rad=rng.uniform(0.15, 0.3),
+                yaw_rad=-0.3 + rng.uniform(-0.1, 0.1), pitch_rad=rng.uniform(*o["pitch"]),
                 height_m=o["height"] + rng.uniform(-0.01, 0.01), approach_m=o["approach"],
-                lift_m=o_bk["rim_m"] + 0.04 + rng.uniform(0.0, 0.03))
+                lift_m=rim_h + rng.uniform(*o["lift_clear"]))
     R = grip_rotation(grip)
     base = th[:3, 3]
     delta = np.zeros(3)
@@ -150,13 +228,19 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
 
     def wob(s):  # the arrival's offset left at the descent's progress s: all of it at first, none from 0.45 on
         return delta * (1.0 - quintic(float(np.clip((s - 0.1) / 0.35, 0.0, 1.0))))
-    # the drop: over the basket's near half, the thermos' foot a few cm over the rim. Not nearer the robot: the thermos
-    # would come close to the ZED. Not over the middle: out of the arm's reach (40 of 45 plans refused).
-    corners = np.array(o_bk["rim_corners_local"])
-    local = np.array([corners[:, 0].mean() - 0.18 * np.ptp(corners[:, 0]), corners[:, 1].mean() + rng.uniform(-0.03, 0.02)])
-    drop = (bk @ np.r_[local, 0.0, 1.0])[:3]
+    # the drop: in the basket's quarter nearest the robot and the thermos (the shortest carry, the least twist of the
+    # waist), the thermos' axis at least drop_inset inside the rim all round
+    rim_p = (bk @ np.c_[np.array(o_bk["rim_corners_local"]), np.zeros(4), np.ones(4)].T).T[:, :3]
+    c = rim_p.mean(0)
+    side = math.copysign(1.0, base[1] - c[1])
+    a_, b_ = rng.uniform(*o["drop_near"]), rng.uniform(*o["drop_side"])
+    for _ in range(12):
+        drop = c + np.array([-a_, side * b_, 0.0])
+        if _inset(drop[:2], rim_p[:, :2]) >= o["drop_inset"]:
+            break
+        a_, b_ = a_ * 0.8, b_ * 0.8
     carry_dz = grip.lift_m
-    release_dz = o_bk["rim_m"] + 0.02 + rng.uniform(0.0, 0.02)
+    release_dz = rim_h - rng.uniform(*o["release_below"])
     bias = TRACK_BIAS
 
     def tool(p, dz):
@@ -164,26 +248,43 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
 
     over = drop.copy()
     over[2] = base[2]
+    ready = np.array([READY[0], READY[1], base[2] + READY[2]])  # base[2]: the table's top
+    above = base + delta + np.array([0.0, 0.0, grip.height_m + grip.approach_m])
+    # lift, carry and lower are one motion: the foot rises straight up until it is over the rim, goes across while the
+    # rise ends, and starts down only once the thermos is over the basket (progress g over the three phases)
+    tr = rng.uniform(3.0, 3.6)
+    split = {"lift": (0.0, 0.3), "carry": (0.3, 0.78), "lower": (0.78, 1.0)}
+    retreat_to = over + np.array([-0.02, -0.08, 0.0])
+    retreat_dz = release_dz + 0.05
+
+    def transfer(g):
+        u = quintic(float(np.clip((g - 0.3) / 0.55, 0.0, 1.0)))
+        z = carry_dz * quintic(float(np.clip(g / 0.4, 0.0, 1.0)))
+        if g > 0.78:
+            z = carry_dz + (release_dz - carry_dz) * quintic(float(np.clip((g - 0.78) / 0.22, 0.0, 1.0)))
+        return tool(base + (over - base) * u, z)
 
     def tool_at(name, s):
         if name == "__first__":
-            return tool(base + delta, grip.approach_m)
+            return transform(R, ready)
         if name in ("settle", "reach", "home"):
             return None
+        if name == "approach":
+            return transform(R, ready + (above - ready) * s)
         if name == "descend":
             return tool(base + wob(s), grip.approach_m * (1 - s))
         if name in ("close", "squeeze"):
             return tool(base, 0.0)
-        if name == "lift":
-            return tool(base, carry_dz * s)
-        if name == "carry":
-            return tool(base + (over - base) * s, carry_dz)
-        if name == "lower":
-            return tool(over, carry_dz + (release_dz - carry_dz) * s)
+        if name in split:
+            g0, g1 = split[name]
+            return transfer(g0 + (g1 - g0) * s)
         if name == "open":
             return tool(over, release_dz)
-        if name == "retreat":  # the open hand out to the right, clear of the basket before it swings home; never up
-            return tool(over + np.array([-0.05 * s, -0.20 * s, 0.0]), release_dz + 0.02 * s)
+        if name == "retreat":  # the open hand up a little and out to the right, clear of the thermos and the rim
+            return tool(over + (retreat_to - over) * s, release_dz + (retreat_dz - release_dz) * s)
+        if name == "withdraw":  # back over the table's edge to where it rose
+            p0 = retreat_to + np.array([0.0, 0.0, grip.height_m + retreat_dz])
+            return transform(R, p0 + (ready - p0) * s)
         raise KeyError(name)
 
     ho, hc = np.array(HAND_OPEN), np.array(o["closed"])
@@ -191,7 +292,7 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     def hand_at(name, s):
         if name == "settle":
             return ho * s
-        if name in ("reach", "descend"):
+        if name in ("reach", "approach", "descend"):
             return ho
         if name == "close":
             return ho + (hc - ho) * s
@@ -199,18 +300,19 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return hc
         if name == "open":
             return hc + (ho - hc) * s
-        if name == "retreat":
+        if name in ("retreat", "withdraw"):
             return ho
         return ho * (1 - s)
 
     sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
-    phases = [("settle", 0.6), ("reach", sp(1.8, 2.4)), ("descend", sp(1.3, 1.7)), ("close", o["close_s"]),
-              ("squeeze", o["squeeze_s"]),
-              ("lift", sp(1.3, 1.7)), ("carry", sp(1.8, 2.4)), ("lower", 0.8), ("open", 0.6), ("retreat", 1.2),
-              ("home", sp(1.6, 2.0))]
-    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip)
+    phases = [("settle", RELAX_S), ("reach", sp(1.0, 1.3)), ("approach", sp(0.9, 1.2)), ("descend", sp(1.2, 1.5)),
+              ("close", o["close_s"]), ("squeeze", o["squeeze_s"]),
+              ("lift", 0.3 * tr), ("carry", 0.48 * tr), ("lower", 0.22 * tr), ("open", 0.6), ("retreat", 0.6),
+              ("withdraw", sp(1.0, 1.3)), ("home", sp(1.0, 1.3))]
+    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip,
+                                                        linear=tuple(split))
     if worst[0] > 0.015 or worst[1] > 0.15:
-        return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad")
+        return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]}")
     rim = np.array(o_bk["rim_corners_local"])
 
     def judge(final, placed, z_min):
@@ -247,45 +349,56 @@ def _quat_R(q):
 
 
 def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
-    """The open right palm flat on the empty basket's right side wall, pushing it 10-16 cm to the left (+y)."""
+    """The open right palm flat on the empty basket's right-hand wall, pushing it 10-16 cm to the left (+y)."""
     bk = objs["basket"]
     o_bk = cfg["objects"]["basket"]
     foot, rim = np.array(o_bk["foot_corners_local"]), np.array(o_bk["rim_corners_local"])
-    # the right side wall: the foot's and the rim's edges with the lowest y (the basket's frame is the room's, turned)
-    fi, ri = np.argsort(foot[:, 1])[:2], np.argsort(rim[:, 1])[:2]
-    # the contact's height above the table (the rim is 0.225 m up): low, so that even with friction 1 the push slides
-    # the basket instead of tipping it (friction x height below the foot's half-width, 0.11 m)
-    h = rng.uniform(0.07, 0.10)
+    # the wall on the robot's right: of the foot's four edges (the corners go round, the rim's with them), the one whose
+    # middle is furthest right in the pelvis frame
+    world = lambda pts: (bk @ np.c_[pts, np.zeros(len(pts)), np.ones(len(pts))].T).T[:, :3]  # noqa: E731
+    fw = world(foot)
+    i0 = int(np.argmin([(fw[i, 1] + fw[(i + 1) % 4, 1]) for i in range(4)]))
+    fi, ri = [i0, (i0 + 1) % 4], [i0, (i0 + 1) % 4]
+    h = rng.uniform(*PUSH_H)  # the contact's height above the table (the rim is 0.225 m up)
     f_mid, r_mid = foot[fi].mean(0), rim[ri].mean(0)
     edge = foot[fi[1]] - foot[fi[0]]
-    along = edge / np.linalg.norm(edge)
+    half = np.linalg.norm(edge) / 2
+    along = edge / (2 * half)
     inward = np.array([-along[1], along[0]])
     if inward @ (foot.mean(0) - f_mid) < 0:
         inward = -inward
     if (bk[:3, :2] @ along)[0] > 0:  # along the wall towards the robot: its near end is in the arm's reach
         along = -along
-    local = f_mid + (r_mid - f_mid) * h / o_bk["rim_m"] + along * rng.uniform(0.10, 0.14)
+    local = f_mid + (r_mid - f_mid) * h / o_bk["rim_m"] + along * half * rng.uniform(*PUSH_ALONG)
     wall = (bk @ np.r_[local, h, 1.0])[:3]
     n_in = bk[:3, :2] @ inward
     n_in[2] = 0.0
     n_in /= np.linalg.norm(n_in)
     # the palm faces the wall: the handshake grip's palm faces +y, turned to the wall's normal; the fingers level-ish
-    grip = Grip(point_in_palm=(0.07, 0.025, 0.0), yaw_rad=math.atan2(n_in[1], n_in[0]) - math.pi / 2 + rng.uniform(-0.08, 0.08),
-                pitch_rad=rng.uniform(0.05, 0.25), height_m=0.0, approach_m=0.12)
+    # turned a little to the right of square (fingers outwards, as the pick's 0.3 rad): the right arm reaches the low,
+    # far wall with less lean, the palm still flat enough on it
+    grip = Grip(point_in_palm=(0.07, 0.025, 0.0), yaw_rad=math.atan2(n_in[1], n_in[0]) - math.pi / 2 - 0.15 + rng.uniform(-0.08, 0.08),
+                pitch_rad=rng.uniform(0.0, 0.15), height_m=0.0, approach_m=0.12)
     R = grip_rotation(grip)
-    gap = 0.07
-    push = rng.uniform(0.09, 0.14)
+    gap = 0.05
+    # the palm's travel past the wall: the basket goes about 4 cm less (the 12-11 data: 9-14 cm moved it 6-11 cm, and
+    # the policy trained on it fell short of 6 cm in 15 of 20 runs)
+    push = rng.uniform(0.15, 0.21)
     start = wall - n_in * gap
     end = wall + n_in * push
+    ready = np.array([READY[0], READY[1], bk[2, 3] + READY[2]])  # bk[2, 3]: the table's top
+    lifted = end - n_in * 0.06 + np.array([0.0, 0.0, 0.12])
 
     def tool(p, dz):
         return transform(R, p + np.array([0.0, 0.0, dz]))
 
     def tool_at(name, s):
         if name == "__first__":
-            return tool(start, grip.approach_m)
+            return transform(R, ready)
         if name in ("settle", "reach", "home"):
             return None
+        if name == "approach":
+            return transform(R, ready + (start + np.array([0.0, 0.0, grip.approach_m]) - ready) * s)
         if name == "descend":
             return tool(start, grip.approach_m * (1 - s))
         if name == "push":
@@ -294,14 +407,17 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return tool(end - n_in * 0.06 * s, 0.0)
         if name == "lift":
             return tool(end - n_in * 0.06, 0.12 * s)
+        if name == "withdraw":
+            return transform(R, lifted + (ready - lifted) * s)
         raise KeyError(name)
 
     ho = np.array(HAND_OPEN)
     hand_at = lambda name, s: ho * s if name == "settle" else (ho * (1 - s) if name == "home" else ho)  # noqa: E731
     sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
-    phases = [("settle", 0.6), ("reach", sp(1.8, 2.4)), ("descend", sp(1.2, 1.6)), ("push", sp(2.0, 2.6)),
-              ("back", 0.5), ("lift", 0.8), ("home", sp(1.6, 2.0))]
-    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip)
+    phases = [("settle", RELAX_S), ("reach", sp(1.0, 1.3)), ("approach", sp(0.9, 1.2)), ("descend", sp(1.0, 1.3)),
+              ("push", sp(2.0, 2.6)), ("back", 0.5), ("lift", 0.8), ("withdraw", sp(1.0, 1.3)), ("home", sp(1.0, 1.3))]
+    # more lean than the pick's: the wall is lower and the basket further left
+    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip, pitch_max=PUSH_LEAN)
     if worst[0] > 0.015 or worst[1] > 0.15:
         return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]} (wall {np.round(wall, 3).tolist()})")
 
@@ -315,7 +431,7 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return False, "basket tipped"
         if d[2] < -0.05:
             return False, "basket fell off the table"
-        if d[1] < 0.06:
+        if d[1] < PUSH_KEEP_M:
             return False, f"basket moved {d[1]:+.3f} m left"
         if abs(d[0]) > 0.08:
             return False, f"basket went {d[0]:+.3f} m forward/back"
@@ -326,6 +442,17 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
                 phases=[(a, round(b, 2)) for a, b in phases], tags=tags)
     return Plan(True, "", t, body, hand, info, judge, tools, ik, rest)
 
+
+# A basket push is kept as a demonstration from 7.5 cm (the evaluation counts 6 cm): the policy imitates the decisive
+# pushes, not the ones that barely made it.
+PUSH_KEEP_M = 0.075
+# Where on the wall the palm goes: from its middle towards the robot's end, as a fraction of its half-length (the long
+# wall's near half; the basket stands lengthwise, 0.57 m ahead, its foot on the table). The contact's height: the push
+# slides the basket rather than tipping it while friction x height stays below the foot's half-width (0.13 m). The
+# basket turned a quarter, pushed on its short wall, tipped or fell off the table's edge (18 of 29, 12-11 pilot).
+PUSH_ALONG = (0.55, 0.8)
+PUSH_H = (0.08, 0.11)
+PUSH_LEAN = 0.30  # rad: the push's cap on the waist's pitch
 
 PLANS = {"pick": plan_pick, "push_basket": plan_push_basket}
 

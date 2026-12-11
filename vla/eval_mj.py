@@ -23,6 +23,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROBOT = "g1_29dof_with_hand_rev_1_0"
 HZ = 50
+VIDEO_EVERY = 2  # review videos: a frame every 2 ticks (25 fps)
 DT = 0.005
 SIDES = ("left", "right")
 
@@ -236,10 +237,6 @@ def main() -> None:
                         runtime._request_mode = "scripted"
                         runtime._command_mode_id = runtime._mode_ids["joints"]
                         runtime._reinitialize_heading = True
-            if tick >= idle_ticks and ep < args.video and (tick - idle_ticks) % int(HZ / 10) == 0 and last_img is not None:
-                frames_ego.append(last_img)  # what the policy saw last, and the scene now, at 10 fps
-                frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
-                                              task=args.task, head_deg=args.head_deg, observer=True)))
             if tick < idle_ticks:
                 pass
             elif (tick - idle_ticks) % int(HZ / 2.5) == 0:
@@ -282,6 +279,18 @@ def main() -> None:
                     side = "left" if "left" in h.key else "right"
                     for i in range(L, len(vals)):
                         hand_plan[(side, tick + i)] = vals[i]
+            if tick >= idle_ticks and ep < args.video and (tick - idle_ticks) % VIDEO_EVERY == 0:
+                # the ZED view and the scene at 25 fps, real time; the frames the policy was given get a green border
+                if (tick - idle_ticks) % int(HZ / 2.5) == 0:
+                    f_ = np.array(img, dtype=np.uint8, copy=True)
+                    f_[:5], f_[-5:], f_[:, :5], f_[:, -5:] = (0, 220, 0), (0, 220, 0), (0, 220, 0), (0, 220, 0)
+                else:
+                    k_img = max(tick - args.image_delay_ticks, 0)
+                    f_ = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
+                                     task=args.task, head_deg=args.head_deg))
+                frames_ego.append(f_)
+                frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
+                                              task=args.task, head_deg=args.head_deg, observer=True)))
             for s in SIDES:
                 v = hand_plan.get((s, tick))
                 if v is not None:
@@ -334,9 +343,9 @@ def main() -> None:
             import imageio.v2 as imageio
 
             for nm, fr in (("ego", frames_ego), ("observer", frames_obs)):
-                w = imageio.get_writer(out / f"eval_{args.task}_{ep:03d}_{nm}.mp4", fps=2.5 * 4, codec="libx264",
+                w = imageio.get_writer(out / f"eval_{args.task}_{ep:03d}_{nm}.mp4", fps=HZ / VIDEO_EVERY, codec="libx264",
                                        macro_block_size=8)
-                for f_ in fr:  # 10 fps, real time
+                for f_ in fr:  # 25 fps, real time
                     w.append_data(f_)
                 w.close()
     ok = sum(r["success"] for r in results)
