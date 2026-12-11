@@ -1,0 +1,179 @@
+{
+ "table": {
+  "center_xy_m": [
+   0.0,
+   0.0
+  ],
+  "half_xy_m": [
+   0.4029,
+   0.7
+  ],
+  "yaw_rad": 0.0,
+  "top_m": 0.7359
+ },
+ "wall": {
+  "normal_xy": [
+   0.9999,
+   0.01386
+  ],
+  "offset_m": 0.4295
+ },
+ "objects": {
+  "thermos": {
+   "filmed_origin_m": [
+    -0.117,
+    -0.5232,
+    0.7359
+   ],
+   "base_above_top_m": 0.0,
+   "mass_kg": 0.5,
+   "mass_range_kg": [
+    0.35,
+    0.65
+   ],
+   "friction": 0.8,
+   "friction_range": [
+    0.6,
+    1.0
+   ],
+   "height_m": 0.26931,
+   "radius_m": 0.038755
+  },
+  "basket": {
+   "filmed_origin_m": [
+    -0.0647,
+    -0.1274,
+    0.7359
+   ],
+   "base_above_top_m": 0.0,
+   "mass_kg": 0.7,
+   "mass_range_kg": [
+    0.6,
+    0.8
+   ],
+   "friction": 0.7,
+   "friction_range": [
+    0.5,
+    0.9
+   ],
+   "rim_m": 0.22506195306777954,
+   "foot_corners_local": [
+    [
+     0.1669,
+     0.1287
+    ],
+    [
+     -0.189,
+     0.0933
+    ],
+    [
+     -0.1669,
+     -0.1287
+    ],
+    [
+     0.189,
+     -0.0933
+    ]
+   ],
+   "rim_corners_local": [
+    [
+     0.1982,
+     0.1678
+    ],
+    [
+     -0.2302,
+     0.1288
+    ],
+    [
+     -0.2035,
+     -0.1647
+    ],
+    [
+     0.2249,
+     -0.1257
+    ]
+   ],
+   "yaw_rad": -3.050845962767558
+  },
+  "glue": {
+   "filmed_origin_m": [
+    0.0909,
+    0.4165,
+    0.7359
+   ],
+   "base_above_top_m": 0.0,
+   "mass_kg": 0.04,
+   "mass_range_kg": [
+    0.025,
+    0.06
+   ],
+   "friction": 0.6,
+   "friction_range": [
+    0.4,
+    0.8
+   ],
+   "length_m": 0.10503575257956982,
+   "radius_m": 0.012,
+   "axis_yaw_rad": 0.8933819532394409
+  }
+ },
+ "stance": {
+  "heading_rad": 0.0,
+  "x_m": 0.04,
+  "y_m": 0.04,
+  "yaw_deg": 5.0
+ },
+ "tasks": {
+  "pick": {
+   "pelvis_xy_m": [
+    -0.7029,
+    -0.4032
+   ],
+   "objects": {
+    "thermos": {
+     "xy_m": [
+      -0.20289999999999997,
+      -0.5232
+     ],
+     "jitter_m": [
+      0.03,
+      0.04
+     ]
+    },
+    "basket": {
+     "xy_m": [
+      -0.10289999999999999,
+      -0.2632
+     ],
+     "jitter_m": [
+      0.02,
+      0.03
+     ],
+     "yaw_rad": 0.0,
+     "yaw_jitter_deg": 8.0
+    }
+   }
+  },
+  "push": {
+   "pelvis_xy_m": [
+    -0.7029,
+    0.2
+   ],
+   "objects": {
+    "glue": {
+     "xy_m": [
+      -0.2329,
+      0.1
+     ],
+     "jitter_m": [
+      0.025,
+      0.03
+     ],
+     "yaw_rad": 0.0,
+     "yaw_jitter_deg": 25.0
+    }
+   }
+  }
+ },
+ "scale_source": "the table's length 1400 mm, assumed"
+}

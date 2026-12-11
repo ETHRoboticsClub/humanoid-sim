@@ -1,0 +1,117 @@
+
+"""The room's splat cut into things that can move. Arrays on the GPU; every Gaussian has an owner (0: the room)."""
+import numpy as np, json, glob, math, torch, cv2
+from gsplat import rasterization
+try: from gsplat.cuda._wrapper import spherical_harmonics
+except Exception: spherical_harmonics=None
+D='cuda'; TOP=.7359
+NAMES=['room','thermos','basket','bottle_1','bottle_2','bottle_3','bottle_4','screwdriver','glue','cable']
+BOT=[(.002,.580),(-.077,.563),(-.130,.628),(-.178,.558)]
+def hdr(p):
+    f=open(p,'rb'); n=0; props=[]
+    while True:
+        l=f.readline().decode().strip()
+        if l.startswith('element vertex'): n=int(l.split()[-1])
+        if l.startswith('property'): props.append(l.split()[-1])
+        if l=='end_header': return n,np.dtype([(k,'<f4') for k in props]),f.tell()
+def seg_dist(P,a,b):
+    a,b=np.array(a),np.array(b); d=b-a; t=np.clip(((P-a)@d)/(d@d),0,1); return np.linalg.norm(P-a-t[:,None]*d,axis=1)
+def in_poly(P,poly):
+    poly=np.asarray(poly,np.float32); return np.array(cv2.convexHull(poly)).reshape(-1,2), None
+def build():
+    p=sorted(glob.glob('/room30k/gsplat/ply/*.ply'))[-1]; n,dt,off=hdr(p); g=np.fromfile(p,dtype=dt,count=n,offset=off).view('<f4').reshape(n,59).copy()
+    P=g[:,:3]; op=1/(1+np.exp(-g[:,51])); C=.5+.28209*g[:,3:6]; lum=C.mean(1); chroma=C.max(1)-C.min(1); S=np.exp(g[:,52:55]); h=P[:,2]-TOP
+    white=(lum>.55)&(chroma<.12); own=np.zeros(n,np.int32); near=(abs(P[:,0])<.5)&(abs(P[:,1])<.75)&(h>-.03)&(h<.5)
+    Q=P[:,:2]
+    # the basket: its own footprint at each height, from a convex hull of its orange points
+    org=near&(C[:,0]-C[:,2]>.25)&(h>.01)&(h<.24)&(abs(Q[:,1]+.116)<.19)&(abs(Q[:,0]+.066)<.25)&(op>.3)
+    hull=cv2.convexHull(Q[org].astype(np.float32)).reshape(-1,2); c=hull.mean(0); hull=c+(hull-c)*1.03
+    ins=np.zeros(n,bool); k=np.flatnonzero(near)
+    e=np.roll(hull,-1,0)-hull; nrm=np.stack([-e[:,1],e[:,0]],1); nrm/=np.linalg.norm(nrm,axis=1,keepdims=True)
+    if ((c-hull[0])@nrm[0])<0: nrm=-nrm
+    ins[k]=(((Q[k][:,None]-hull[None])*nrm[None]).sum(-1)>0).all(1)
+    own[ins&((h>.006)|((h>-.02)&(C[:,0]-C[:,2]>.12)))&(h<.26)]=2
+    for i,(x,y) in enumerate(BOT):
+        r=np.hypot(Q[:,0]-x,Q[:,1]-y); d=np.min([np.hypot(Q[:,0]-a,Q[:,1]-b) for a,b in BOT],0)
+        own[near&(r<.047)&(r<=d)&((h>.004)|((h>-.02)&~white))&(h<.36)]=3+i
+    for i,(a,b,w) in enumerate([((.065,.235),(-.18,.180),.017),((.055,.376),(.125,.456),.02),((-.32,.253),(-.308,.468),.012)]):
+        own[near&(seg_dist(Q,a,b)<w)&(h<.04)&((h>.004)|~white)&(h>-.012)]=7+i
+    # haze that went with the things, and everything the table had under them
+    big=S.max(1)>.03; dirt=(own==2)&(h<.035)&~((C[:,0]-C[:,2]>.3)|((lum<.2)&(h>.02))); tail=np.zeros(n,bool); prof=lambda z:np.interp(z,[0,.008,.15,.19,.235,.30],[.036,.0395,.0395,.032,.0175,.0165])
+    for i,(x,y) in enumerate(BOT): tail|=(own==3+i)&((np.hypot(Q[:,0]-x,Q[:,1]-y)>prof(h)+.004)|(S.max(1)>.014)|((h<.006)&white)|(h<-.001))
+    own_bad=tail|dirt|((own>2)&(big|(op<.02)))|((own==2)&(S.max(1)>.06))
+    low=h<.045; fo=near&(own==2)&low&(C[:,0]-C[:,2]>.3)&(op>.3); fh=cv2.convexHull(Q[fo].astype(np.float32)).reshape(-1,2); fe=np.roll(fh,-1,0)-fh; fn=np.stack([-fe[:,1],fe[:,0]],1); fn/=np.linalg.norm(fn,axis=1,keepdims=True)
+    if ((fh.mean(0)-fh[0])@fn[0])<0: fn=-fn
+    own_bad|=(own==2)&((h<.001)|((h<.03)&~(((Q[:,None]-fh[None])*fn[None]).sum(-1)>-.004).all(1)))
+    slab=(abs(Q[:,0])<.40)&(abs(Q[:,1])<.695)&(h>-.12)&(h<.02)&(own==0); gone=np.zeros(n,bool); ks=np.flatnonzero(slab)
+    infoot=(((Q[ks][:,None]-fh[None])*fn[None]).sum(-1)>-.006).all(1); tape=(lum[ks]<.35)&(chroma[ks]<.12)&(Q[ks,0]<-.2); gone[ks]=infoot|(ins[ks]&~tape)
+    for x,y in BOT: gone|=slab&(np.hypot(Q[:,0]-x,Q[:,1]-y)<.05)
+    gone|=near&(own==0)&(np.hypot(Q[:,0]+.117,Q[:,1]+.523)<.062)&(h>-.12)
+    for a,b,w in [((.065,.235),(-.18,.180),.016),((.055,.376),(.125,.456),.02),((-.32,.253),(-.308,.468),.011)]: gone|=slab&(seg_dist(Q,a,b)<w)
+    q=g[:,55:59]/np.linalg.norm(g[:,55:59],axis=1,keepdims=True); w_,x_,y_,z_=q.T; tall=np.sqrt((2*(x_*z_-w_*y_)*S[:,0])**2+(2*(y_*z_+w_*x_)*S[:,1])**2+((1-2*(x_*x_+y_*y_))*S[:,2])**2)
+    ring=np.min([np.hypot(Q[:,0]-x,Q[:,1]-y) for x,y in BOT+[(-.117,-.523)]],0)<.11; gone|=near&(own==0)&ring&(abs(h)<.06)&((chroma>.05)|(lum<.6)|(tall>.004)|(h>.003))&~((lum<.3)&(chroma<.1)&(Q[:,0]<-.24))
+    flat=(own==0)&~gone&(abs(Q[:,0])<.395)&(abs(Q[:,1])<.69)&(h>-.04)&(h<.03)&(lum>.4); g[flat,2]=np.minimum(g[flat,2],TOP-1.3*tall[flat]+.001)
+    g[gone|own_bad,51]=-20; print('dropped',gone.sum(),own_bad.sum()); white&=~gone; op=1/(1+np.exp(-g[:,51]))
+    # the table again under what moves
+    surf=near&(own==0)&white&(abs(h)<.012)&(op>.3)&(S.max(1)<.08)
+    def cell(mask_fn,lo,hi):
+        s=.004; X,Y=np.meshgrid(np.arange(lo[0],hi[0],s),np.arange(lo[1],hi[1],s)); G=np.stack([X.ravel(),Y.ravel()],1); return G[mask_fn(G)]
+    G=[cell(lambda G:(((G[:,None]-hull[None])*nrm[None]).sum(-1)>-.004).all(1),hull.min(0),hull.max(0))]
+    for x,y in BOT+[(-.117,-.523)]: G.append(cell(lambda G:np.hypot(G[:,0]-x,G[:,1]-y)<.10,(x-.105,y-.105),(x+.105,y+.105)))
+    for a,b,w in [((.065,.235),(-.18,.180),.017),((.055,.376),(.125,.456),.021),((-.32,.253),(-.308,.468),.012)]:
+        lo,hi=np.minimum(a,b)-.02,np.maximum(a,b)+.02; G.append(cell(lambda G:seg_dist(G,a,b)<w,lo,hi))
+    G=[q[(abs(q[:,0])<.395)&(abs(q[:,1])<.692)] for q in G]
+    G=np.concatenate(G); from scipy.spatial import cKDTree
+    t=cKDTree(Q[surf]); d,j=t.query(G,k=80); w=1/(d+.015)**2*op[surf][j]; col=(C[surf][j]*w[...,None]).sum(1)/w.sum(1,keepdims=True)
+    f=np.zeros((len(G),59),np.float32); f[:,:2]=G; f[:,2]=TOP-.0035; f[:,3:6]=(col-.5)/.28209; f[:,51]=5; f[:,52:54]=np.log(.0034); f[:,54]=np.log(.0004); f[:,55]=1
+    print('fill',len(f)); g=np.concatenate([g,f]); own=np.concatenate([own,np.zeros(len(f),np.int32)]); patch=np.concatenate([np.zeros(n,bool),np.ones(len(f),bool)])
+    # the thermos, from its textured mesh
+    import trimesh
+    tm=trimesh.load('/viz/thermos.glb',force='mesh',process=False); m=140000; pts,fi=trimesh.sample.sample_surface(tm,m,seed=0)
+    bary=trimesh.triangles.points_to_barycentric(tm.triangles[fi],pts); uv=(tm.visual.uv[tm.faces[fi]]*bary[...,None]).sum(1); im=np.asarray(tm.visual.material.baseColorTexture.convert('RGB'),np.float32)/255
+    H,W=im.shape[:2]; tc=im[np.clip(((1-uv[:,1])*H).astype(int),0,H-1),np.clip((uv[:,0]*W).astype(int),0,W-1)]
+    at=np.array(json.load(open('/viz/prop.json'))['position_m']); N=tm.face_normals[fi]; f=np.zeros((m,59),np.float32); f[:,:3]=pts+at; f[:,3:6]=(tc-.5)/.28209; f[:,51]=5; f[:,52:54]=np.log(.0011); f[:,54]=np.log(.0002)
+    q=np.zeros((m,4)); q[:,0]=1+N[:,2]; q[:,1]=-N[:,1]; q[:,2]=N[:,0]; bad=q[:,0]<1e-5; q[bad]=[0,1,0,0]; f[:,55:]=q/np.linalg.norm(q,axis=1,keepdims=True)
+    g=np.concatenate([g,f]); own=np.concatenate([own,np.ones(m,np.int32)]); patch=np.concatenate([patch,np.zeros(m,bool)])
+    # what is left of the real thermos' volume in the splat (train_masked.py saw nothing there)
+    r=np.hypot(g[:,0]-at[0],g[:,1]-at[1]); left=(own==0)&(r<.055)&(g[:,2]>TOP+.004)&(g[:,2]<TOP+.3); g[left,51]=-20
+    # the bottles' unseen halves: the seen half turned by 180 degrees
+    az=np.zeros(len(g),np.float32); add=[g]; ao=[own]; aa=[az]
+    for i,(x,y) in enumerate(BOT):
+        k=np.flatnonzero((own==3+i)&(g[:,51]>-1)); a=np.arctan2(g[k,1]-y,g[k,0]-x); z=g[k,2]-TOP; w=(1/(1+np.exp(-g[k,51])))*np.exp(g[k,52:55]).max(1)**2*((z<.16)); c=np.linspace(-np.pi,np.pi,73)[:-1]; cnt=np.histogram(a,bins=72,range=(-np.pi,np.pi),weights=np.minimum(w,np.percentile(w,95)))[0]
+        best=max(range(72),key=lambda m:np.sort(np.roll(cnt,-m)[:36])[:12].sum()); a0=-np.pi+best*2*np.pi/72; inh=((a-a0)%(2*np.pi))<np.pi; print('bottle',i+1,'seen half from',round(np.degrees(a0)),'deg',cnt.round(3).tolist()[::6]); g[k[~inh],51]=-20; b=g[k[inh]].copy(); b[:,0]=2*x-b[:,0]; b[:,1]=2*y-b[:,1]; q=b[:,55:59].copy(); b[:,55]=-q[:,3]; b[:,56]=-q[:,2]; b[:,57]=q[:,1]; b[:,58]=q[:,0]
+        add.append(b); ao.append(np.full(len(b),3+i)); aa.append(np.full(len(b),1,np.float32))
+    g=np.concatenate(add); own=np.concatenate(ao); az=np.concatenate(aa); patch=np.concatenate([patch,np.zeros(len(g)-len(patch),bool)]); global AZ; AZ=az
+    for i,nm in enumerate(NAMES): print(nm,(own==i).sum(), np.round(g[own==i][:,:3].mean(0),3))
+    return g,own,patch,hull
+class Scene:
+    def __init__(s):
+        g,own,patch,hull=build(); t=lambda a:torch.tensor(a,device=D,dtype=torch.float32)
+        s.P,s.op,s.S=t(g[:,:3]),torch.sigmoid(t(g[:,51])),torch.exp(t(g[:,52:55])); s.q=torch.nn.functional.normalize(t(g[:,55:59]),dim=1)
+        s.sh=torch.cat([t(g[:,3:6])[:,None],t(g[:,6:51]).reshape(-1,3,15).transpose(1,2)],1); s.own=torch.tensor(own,device=D,dtype=torch.long); s.patch=torch.tensor(patch,device=D); s.hull=hull; s.n=len(g); s.az=torch.tensor(AZ>0,device=D)
+        s.c0=torch.stack([s.P[s.own==i].mean(0) if i else torch.zeros(3,device=D) for i in range(len(NAMES))])
+    def sh_rgb(s,dirs,sh=None):
+        return (spherical_harmonics(3,dirs,s.sh if sh is None else sh)+.5).clamp(0,1)
+    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED'):
+        """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood)."""
+        P,q=s.P,s.q; eye=T_wc[:3,3]
+        if R is not None:
+            Ro=R[s.own]; P=torch.einsum('nij,nj->ni',Ro,P)+t[s.own]; q=qmul(mat2q(R)[s.own],q); dirs=torch.einsum('nji,nj->ni',Ro,P-eye)
+        else: dirs=P-eye
+        dirs=torch.where(s.az[:,None],dirs*torch.tensor([-1.,-1.,1.],device=D),dirs)
+        if rgb is None: rgb=s.sh_rgb(torch.nn.functional.normalize(dirs,dim=1))
+        o=s.op if op is None else op
+        for i in hide: o=torch.where(s.own==i,torch.zeros_like(o),o)
+        S=s.S*scale
+        if extra is not None: P,q,S,o,rgb=[torch.cat([a,b]) for a,b in zip((P,q,S,o,rgb),extra)]
+        out,a,_=rasterization(P,q,S,o,rgb,torch.linalg.inv(T_wc)[None],K[None],W,H,render_mode=mode,near_plane=.05,packed=True,backgrounds=None)
+        im=out[0,...,:3]+(1-a[0])*torch.tensor(bg,device=D,dtype=torch.float32); return im.clamp(0,1),(out[0,...,3] if out.shape[-1]>3 else None),a[0,...,0]
+def qmul(a,b):
+    w,x,y,z=a.unbind(-1); W,X,Y,Z=b.unbind(-1); return torch.stack([w*W-x*X-y*Y-z*Z,w*X+x*W+y*Z-z*Y,w*Y-x*Z+y*W+z*X,w*Z+x*Y-y*X+z*W],-1)
+def mat2q(R):
+    from scipy.spatial.transform import Rotation as Ro
+    q=Ro.from_matrix(R.double().cpu().numpy()).as_quat(); return torch.tensor(q[:,[3,0,1,2]],device=R.device,dtype=torch.float32)
+def look(eye,tgt,up=(0,0,1)):
+    e,g=np.array(eye,float),np.array(tgt,float); z=(g-e)/np.linalg.norm(g-e); x=np.cross(z,up); x/=np.linalg.norm(x); T=np.eye(4); T[:3,:3]=np.column_stack([x,np.cross(z,x),z]); T[:3,3]=e; return torch.tensor(T,device=D,dtype=torch.float32)
+def cam(W,H,fov=62): f=W/2/math.tan(math.radians(fov/2)); return torch.tensor([[f,0,W/2],[0,f,H/2],[0,0,1]],device=D,dtype=torch.float32)
+def np8(im): return (im*255).byte().cpu().numpy()

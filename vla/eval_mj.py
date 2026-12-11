@@ -1,0 +1,287 @@
+"""A fine-tuned GR00T driving the G1 in the simulated table scene, closed loop, the way the robot runs it: the
+observation packed by Controls' GR00T wire (ethrc_gr00t_wire: its embodiment table and client, as the decoupled-inference
+bridge sends it), the ZED image from render_server.py (an image several ticks old, as the ZED's latency), a call every
+0.4 s (2.5 Hz, the bridge's default), the reply's frames that came due during the call dropped, the motion tokens
+streamed into SONIC's latent input (LatentInput, gear-sonic-v1.1) and the hand targets to the Dex3 drives. Physics as
+gen_mj.py (Controls' MuJoCo G1, 5 ms), with the same draw of stance, objects and their physics, from other seeds.
+
+    python vla/eval_mj.py --task pick --episodes 20 --seed 9000 --server tcp://127.0.0.1:5550 --out OUT [--video 4]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+ROBOT = "g1_29dof_with_hand_rev_1_0"
+HZ = 50
+DT = 0.005
+SIDES = ("left", "right")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--task", choices=("pick", "push"), default="pick")
+    p.add_argument("--episodes", type=int, default=10)
+    p.add_argument("--seed", type=int, default=9000)
+    p.add_argument("--server", default="tcp://127.0.0.1:5550")
+    p.add_argument("--render", default="tcp://127.0.0.1:5560")
+    p.add_argument("--out", required=True)
+    p.add_argument("--seconds", type=float, default=18.0)
+    p.add_argument("--latency-ticks", type=int, default=8, help="the call's round trip, in 20 ms frames")
+    p.add_argument("--image-delay-ticks", type=int, default=4)
+    p.add_argument("--head-deg", type=float, default=20.0)
+    p.add_argument("--video", type=int, default=0)
+    p.add_argument("--controls", default=os.path.expanduser("~/controls/ros2_ws/src"))
+    p.add_argument("--bundle", default=os.path.expanduser("~/sonic/gear-sonic-v1.1"))
+    p.add_argument("--desc", default=os.path.expanduser(f"~/humanoid-urdf/{ROBOT}"))
+    args = p.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    src = Path(args.controls)
+    sys.path[:0] = [str(src / "body/ethrc_policy_core"), str(src / "contracts/ethrc_ssot"),
+                    str(src / "contracts/ethrc_gr00t_wire"), str(src / "contracts/ethrc_control_contract"),
+                    str(src / "sim/ethrc_sim"), str(HERE)]
+    import msgpack
+    import msgpack_numpy
+    import mujoco
+    import onnxruntime as ort
+    import zmq
+
+    _session = ort.InferenceSession
+
+    def one_thread_session(path, sess_options=None, providers=None, **kw):
+        so = sess_options or ort.SessionOptions()
+        so.intra_op_num_threads = so.inter_op_num_threads = 1
+        return _session(path, sess_options=so, providers=providers, **kw)
+
+    ort.InferenceSession = one_thread_session
+    import ethrc_sim.unitree_plant as up
+    from ethrc_gr00t_wire import embodiments
+    from ethrc_gr00t_wire.client import Endpoint, Gr00tClient
+    from ethrc_policy_core.robot_state import RobotState
+    from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime
+    from gen_mj import HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
+
+    desc_dir = Path(args.desc)
+    actuators = desc_dir / "actuators.yaml"
+    mjcf = desc_dir / f"{ROBOT}_description" / f"{ROBOT}.xml"
+    runtime = SonicRuntime(Path(args.bundle), actuators=str(actuators), providers=["CPUExecutionProvider"])
+    space = runtime.bundle.latent_space if hasattr(runtime.bundle, "latent_space") else None
+    space_id = getattr(space, "space_id", "sonic.nvidia.com/v1.1")
+    bj = {j.name: j for j in runtime.bundle.joints}
+    names = runtime.joint_names
+    kp = np.array([bj[n].stiffness_nm_per_rad for n in names])
+    kd = np.array([bj[n].damping_nm_s_per_rad for n in names])
+    defaults = {n: bj[n].default_position_rad for n in names}
+    planner_every = round(runtime.bundle.control_frequency_hz / runtime.bundle.planner.planner_frequency_hz)
+    scene = Scene(HERE / "assets")
+    cfg = scene.cfg
+    client = Gr00tClient(Endpoint.parse(args.server), None)
+    client.ping(5.0)
+    configs = client.get_modality_config(10.0)
+    robot = embodiments.Robot(
+        tuple(embodiments.RobotJoint(j, j, "body") for j in names)
+        + tuple(embodiments.RobotJoint(j, j, f"hand_{s}") for s in SIDES for j in HANDS[s]),
+        tuple(embodiments.RobotHand(s, "dex3-1", HANDS[s]) for s in SIDES))
+    layout = embodiments.layout(configs, robot)
+    print("served:", layout.embodiment, "video", layout.video_keys, "horizon", layout.horizon, flush=True)
+    rsock = zmq.Context().socket(zmq.REQ)
+    rsock.connect(args.render)
+
+    def render(req):
+        rsock.send(msgpack.packb(req, default=msgpack_numpy.encode))
+        r = msgpack.unpackb(rsock.recv(), object_hook=msgpack_numpy.decode, raw=False)
+        if "error" in r:
+            raise RuntimeError(r["error"])
+        return r["image"]
+
+    rng = np.random.default_rng(args.seed)
+    results = []
+    for ep in range(args.episodes):
+        t0 = time.time()
+        st = cfg["stance"]
+        task = cfg["tasks"][args.task]
+        yaw = math.radians(rng.uniform(-st["yaw_deg"], st["yaw_deg"]))
+        off = np.array([rng.uniform(-st["x_m"], st["x_m"]), rng.uniform(-st["y_m"], st["y_m"])])
+        rfr = np.eye(4)
+        rfr[:3, :3] = yaw_R(st["heading_rad"] + yaw)
+        rfr[:2, 3] = np.array(task["pelvis_xy_m"]) + off
+        robot_from_room = np.linalg.inv(rfr)
+        placed = {}
+        for name, spot in task["objects"].items():
+            o = cfg["objects"][name]
+            xy = np.array(spot["xy_m"]) + rng.uniform(-1, 1, 2) * np.array(spot["jitter_m"])
+            a = spot.get("yaw_rad", 0.0) + math.radians(rng.uniform(-1, 1) * spot.get("yaw_jitter_deg", 0.0))
+            T = np.eye(4)
+            T[:3, :3] = yaw_R(a)
+            T[:3, 3] = [xy[0], xy[1], cfg["table"]["top_m"] + o["base_above_top_m"] + 0.001]
+            placed[name] = robot_from_room @ T
+        physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
+        physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
+        prompt = str(rng.choice(PROMPTS[args.task]))
+        original = up.add_environment
+
+        def add_env(spec, environment):
+            original(spec, environment)
+            for s in SIDES:
+                for j in HANDS[s]:
+                    jt = spec.joint(j)
+                    jt.armature, jt.damping, jt.frictionloss = 1e-3, [HAND_KD, 0.0, 0.0], 0.04
+            scene.build(spec, rfr, placed, physics)
+
+        up.add_environment = add_env
+        try:
+            plant = up.UnitreePlant(mjcf, actuators, up.ImuNames("imu_in_pelvis", "imu-pelvis-angular-velocity",
+                                                                 "imu-pelvis-linear-acceleration"),
+                                    "free", timestep=DT, environment="empty")
+        finally:
+            up.add_environment = original
+        model, data = plant.model, plant.data
+        motors = {m.joint: m for m in plant.motors}
+        jid = lambda j: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)  # noqa: E731
+        hand_q = {j: int(model.jnt_qposadr[jid(j)]) for s in SIDES for j in HANDS[s]}
+        hand_d = {j: int(model.jnt_dofadr[jid(j)]) for s in SIDES for j in HANDS[s]}
+        pelvis = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
+        rb = [i for i in range(1, model.nbody) if model.body(i).name not in placed]
+        body_names = [model.body(i).name for i in rb]
+        oid = {n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) for n in placed}
+        mujoco.mj_resetData(model, data)
+        plant.pose(defaults)
+        plant.lift(0.0)
+        mujoco.mj_forward(model, data)
+        target = np.array([defaults[n] for n in names])
+        fingers = {j: 0.0 for j in hand_q}
+
+        def state(t_ns):
+            imu = plant.imu()
+            return RobotState({n: float(data.qpos[motors[n].qpos]) for n in names},
+                              {n: float(data.qvel[motors[n].dof]) for n in names},
+                              tuple(float(v) for v in imu.quaternion), tuple(float(v) for v in imu.gyroscope), t_ns)
+
+        def physics_tick():
+            for _ in range(round(runtime.dt / DT)):
+                q = np.array([data.qpos[motors[n].qpos] for n in names])
+                dq = np.array([data.qvel[motors[n].dof] for n in names])
+                tau = kp * (target - q) - kd * dq
+                req = [0.0] * len(plant.motors)
+                for n, tq in zip(names, tau, strict=True):
+                    req[motors[n].index] = motors[n].sign * float(tq)
+                plant.step(req, {hand_d[j]: float(np.clip(HAND_KP * (fingers[j] - data.qpos[hand_q[j]]), -HAND_TAU, HAND_TAU))
+                                 for j in hand_q})
+
+        runtime.reset(state(0))
+        client.reset(5.0)
+        hist = []
+        hand_plan = {}
+        seq, tick = 0, 0
+        frames_ego, frames_obs = [], []
+        n_ticks = int(args.seconds * HZ)
+        idle_ticks = int(1.5 * HZ)
+        calls, call_s = 0, 0.0
+        for tick in range(n_ticks + idle_ticks):
+            t_ns = int(tick * 1e9 / HZ)
+            hist.append((np.c_[data.xpos[rb], data.xquat[rb]].copy(),
+                         {n: np.r_[data.xpos[oid[n]], data.xquat[oid[n]]].copy() for n in placed}))
+            if tick < idle_ticks:  # standing on SONIC's planner before the task starts, as on the robot
+                seq += 1
+                runtime.set_reference(Reference(seq, 10**18, PlannerInput("idle", 0.0)))
+                if tick % planner_every == 0:
+                    runtime.planner_tick()
+            elif (tick - idle_ticks) % int(HZ / 2.5) == 0:
+                k_img = max(tick - args.image_delay_ticks, 0)
+                img = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
+                                  task=args.task, head_deg=args.head_deg))
+                if ep < args.video:
+                    frames_ego.append(img)
+                    frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
+                                                  task=args.task, head_deg=args.head_deg, observer=True)))
+                stt = state(t_ns)
+                state_msg = {}
+                for g in layout.state_groups:
+                    vals = [data.qpos[motors[j].qpos] if j in motors else data.qpos[hand_q[j]] for j in g.joint_ids]
+                    state_msg[g.key] = np.asarray(vals, dtype=np.float32).reshape(1, 1, -1)
+                if layout.projected_gravity_key:
+                    w, x, y, z = stt.base_quat
+                    Rq = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                                   [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                                   [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+                    state_msg[layout.projected_gravity_key] = (Rq.T @ np.array([0.0, 0.0, -1.0])).astype(np.float32).reshape(1, 1, 3)
+                msg = {"video": {k: np.ascontiguousarray(img)[None, None] for k in layout.video_keys}, "state": state_msg,
+                       "language": {layout.language_key: [[prompt]]} if layout.language_key else {}}
+                c0 = time.time()
+                chunk = client.get_action(msg, layout.action_spec, 10.0)
+                call_s += time.time() - c0
+                calls += 1
+                L = args.latency_ticks
+                def frames(key):  # [horizon, width], with or without the batch axis
+                    v = np.asarray(chunk[key])
+                    return v[0] if v.ndim == 3 else v
+
+                tokens = frames(layout.token_key)
+                seq += 1
+                runtime.set_reference(Reference(seq, 10**18, LatentInput(tick + L, space_id, tokens[L:].astype(np.float32))))
+                for h in layout.hand_actions:
+                    vals = frames(h.key)
+                    side = "left" if "left" in h.key else "right"
+                    for i in range(L, len(vals)):
+                        hand_plan[(side, tick + i)] = vals[i]
+            for s in SIDES:
+                v = hand_plan.get((s, tick))
+                if v is not None:
+                    for c, j in enumerate(HANDS[s]):
+                        fingers[j] = float(v[c])
+            tg = runtime.step(state(t_ns), t_ns)
+            if tg is not None:
+                target = np.array([tg[n] for n in names])
+            physics_tick()
+            if data.xpos[pelvis][2] < 0.45:
+                break
+        final = {n: np.r_[data.xpos[oid[n]], data.xquat[oid[n]]] for n in placed}
+        fell = bool(data.xpos[pelvis][2] < 0.55)
+        if args.task == "pick":
+            b, th = final["basket"], final["thermos"]
+            w_, x_, y_, z_ = b[3:]
+            Rb = np.array([[1 - 2 * (y_ * y_ + z_ * z_), 2 * (x_ * y_ - w_ * z_), 2 * (x_ * z_ + w_ * y_)],
+                           [2 * (x_ * y_ + w_ * z_), 1 - 2 * (x_ * x_ + z_ * z_), 2 * (y_ * z_ - w_ * x_)],
+                           [2 * (x_ * z_ - w_ * y_), 2 * (y_ * z_ + w_ * x_), 1 - 2 * (x_ * x_ + y_ * y_)]])
+            loc = Rb.T @ (th[:3] - b[:3])
+            rim = np.array(cfg["objects"]["basket"]["rim_corners_local"])
+            ok = bool(not fell and rim[:, 0].min() + 0.02 < loc[0] < rim[:, 0].max() - 0.02
+                      and rim[:, 1].min() + 0.02 < loc[1] < rim[:, 1].max() - 0.02 and th[2] - b[2] < 0.20)
+            moved = float(np.linalg.norm(th[:3] - placed["thermos"][:3, 3]))
+            detail = dict(thermos_in_basket_local=loc.round(3).tolist(), thermos_moved_m=round(moved, 3),
+                          thermos_lifted=bool(max(h[1]["thermos"][2] for h in hist) - placed["thermos"][2, 3] > 0.05))
+        else:
+            d = final["glue"][:3] - placed["glue"][:3, 3]
+            ok = bool(not fell and d[1] >= 0.04 and abs(d[0]) < 0.08 and d[2] > -0.05)
+            detail = dict(glue_moved_m=d.round(3).tolist())
+        r = dict(episode=ep, task=args.task, prompt=prompt, success=ok, fell=fell, calls=calls,
+                 mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1), **detail)
+        results.append(r)
+        print("EVAL " + json.dumps(r), flush=True)
+        if frames_ego:
+            import imageio.v2 as imageio
+
+            for nm, fr in (("ego", frames_ego), ("observer", frames_obs)):
+                w = imageio.get_writer(out / f"eval_{args.task}_{ep:03d}_{nm}.mp4", fps=2.5 * 4, codec="libx264",
+                                       macro_block_size=8)
+                for f_ in fr:
+                    for _ in range(4):  # 2.5 Hz shown at 10 fps, real time
+                        w.append_data(f_)
+                w.close()
+    ok = sum(r["success"] for r in results)
+    print(f"EVAL SUMMARY {args.task}: {ok}/{len(results)} successful, {sum(r['fell'] for r in results)} fell", flush=True)
+    (out / f"eval_{args.task}_{args.seed}.json").write_text(json.dumps(results, indent=1))
+
+
+if __name__ == "__main__":
+    main()

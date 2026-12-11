@@ -1,0 +1,54 @@
+# A node for the G1 VLA data (vla/): Controls' MuJoCo plant and SONIC runtime, the description, humanoid-sim, and
+# GEAR-SONIC's exporter, in a uv venv on the host. CPU is enough for physics and SONIC (onnxruntime); renders and
+# GR00T need a GPU (set ACCEL). The run keeps the node up for HOLD_S so jobs can be run over ssh, then it goes down.
+#   sky launch -y -d -c vla-data -i 10 --down --secret GH_TOKEN="$(gh auth token)" vla/sky/node.sky.yaml
+name: vla-node
+workdir: .
+
+resources:
+  infra: aws
+  cpus: 16+
+  memory: 64+  # each generator process holds about 2 GB (SONIC's bundle, its 740 MB planner included)
+  disk_size: 120
+  use_spot: true
+
+secrets:
+  GH_TOKEN: null
+
+envs:
+  URDF_PIN: caf36916811c9f6fd84db9a549ad16d47a1b152d  # Controls master's and humanoid-sim's
+  HOLD_S: "14400"
+
+setup: |
+  set -euo pipefail
+  for i in 1 2 3 4 5; do
+    sudo apt-get update -q > /dev/null && sudo apt-get install -yq --no-install-recommends ffmpeg python3-venv git \
+      libgl1 libegl1 libosmesa6 > /dev/null && break
+    sleep 30
+  done
+  command -v uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh > /dev/null
+  export PATH="$HOME/.local/bin:$PATH"
+  clone() {  # REPO DIR [REV]
+    [ -d "$2/.git" ] || git clone -q "https://x-access-token:${GH_TOKEN}@github.com/ETHRoboticsClub/$1.git" "$2"
+    git -C "$2" fetch -q origin && git -C "$2" checkout -q "${3:-origin/HEAD}"
+  }
+  clone ETHRC-Humanoid-Controls "$HOME/controls" origin/master
+  clone humanoid-urdf "$HOME/humanoid-urdf" "$URDF_PIN"
+  clone ETHRC-Humanoid-WholeBodyControl "$HOME/wbc"
+  [ -x "$HOME/venv/bin/python" ] || uv venv -q -p 3.12 "$HOME/venv"
+  uv pip install -q -p "$HOME/venv/bin/python" mujoco onnxruntime numpy scipy pyyaml imageio imageio-ffmpeg trimesh \
+    opencv-python-headless msgpack msgpack-numpy pyzmq usd-core
+  # Controls finds the description in its workspace; NVIDIA's SONIC bundles come from Hugging Face (install_sonic.py)
+  D=$HOME/controls/ros2_ws/src/description/humanoid-urdf
+  [ -L "$D" ] || { rmdir "$D" 2> /dev/null; ln -s "$HOME/humanoid-urdf" "$D"; }
+  mkdir -p "$HOME/sonic"
+  (cd "$HOME/controls" && ETHRC_ROBOT_DESCRIPTION=g1_29dof_with_hand_rev_1_0_description \
+    ETHRC_ACTUATORS_YAML="$HOME/humanoid-urdf/g1_29dof_with_hand_rev_1_0/actuators.yaml" \
+    PYTHONPATH=$(find ros2_ws/src -maxdepth 2 -mindepth 2 -type d -name "ethrc_*" | tr "\n" ":") \
+    "$HOME/venv/bin/python" scripts/policy/install_sonic.py --into "$HOME/sonic" \
+    --description g1_29dof_with_hand_rev_1_0_description 2>&1 | tail -3)
+  ls "$HOME/sonic"
+
+run: |
+  echo "node up; holding for $HOLD_S s"
+  sleep "$HOLD_S"
