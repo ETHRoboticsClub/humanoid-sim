@@ -19,6 +19,7 @@ Tasks at the hangar table filmed by phone (`real2sim/phone_room.py`, results/rea
 |---|---|---|
 | Scene | `make_assets.py`: table, wall and objects' collision from the filmed room | laptop |
 | Physics | `gen_mj.py` (`plan.py`, `run_batch.sh`): Controls' MuJoCo G1 (ethrc_sim UnitreePlant) at 5 ms with SONIC (gear-sonic-v1.1, Controls' SonicRuntime) tracking scripted references | CPU (one SONIC thread per episode, ~2 GB each) |
+| Thermos | `thermos_bake.py` (its fitted mesh's samples coloured from the frames), then `object_splat.py`: its own Gaussian splat trained on the video inside its SAM2 masks | GPU, the gsplat image |
 | Render | `render.py` (`splat_scene.py`, `robot_points.py`): the head camera, the OAK-D W's colour imager in the crown mount (640 x 400, 129 x 81 deg, the unit's calibration; v1-v3: the ZED Mini's left eye, 640 x 360), from the room's splat with the objects moved and the robot drawn as surface Gaussians, 25 frames a second | GPU, the gsplat image (`real2sim/splat/Dockerfile`) |
 | Dataset | `convert.py`: LeRobot v2.1 through GEAR-SONIC's exporter, the image cropped to the policy's view (`policy_image.py`) | CPU |
 | Fine-tune | `finetune.sh`: GR00T N1.7-3B at Isaac-GR00T 708617f (the commit Controls' wire is written against) | L40S (an L4 runs out of memory) |
@@ -27,7 +28,8 @@ Tasks at the hangar table filmed by phone (`real2sim/phone_room.py`, results/rea
 Nodes: `sky/node.sky.yaml` (CPU), `sky/gpu.sky.yaml` (renders, GR00T), then `gpu_setup.sh` as a job with the
 GH_TOKEN and HF_TOKEN secrets. `assets/robot_points.npz` (not in git) comes from `robot_points.py` on the description's
 MJCF (humanoid-urdf at gpu_setup.sh's pin); `assets/thermos_points.npz` (not in git) from `thermos_bake.py` on real2sim's
-outputs for the filmed room (its frames and the thermos' masks and fitted mesh). Neither is synced by Sky (gitignored):
+outputs for the filmed room (its frames and the thermos' masks and fitted mesh), and `assets/thermos_splat.npz` (not in
+git) from `object_splat.py` on those and the bake. None is synced by Sky (gitignored):
 rsync `vla/assets` to the node. A second GPU node can take shards from their ends (`render.py --reverse`):
 each node skips the episodes whose video is already there.
 
@@ -36,12 +38,16 @@ What each episode randomizes (from the run after v3; v3's in brackets):
   (`scene.py`: a plan check every 0.2 s of the motion, 1-1.5 s a draw, which agreed with the full plan on 69 of 70
   draws). Draws: the stance 0.34-0.46 m from the table's edge, ±15 cm aside, ±15 deg; the thermos ±10 / ±12 cm, the
   basket ±8 / ±10 cm and ±30 deg, the pushed basket ±6 / ±12 cm and ±25 deg; objects on the table and the thermos
-  3 cm or more from the basket's rim. 11 % of pick draws and 9 % of push draws are kept. What the kept ones span
+  3 cm or more from the basket's rim (5 cm since v4). 11 % of pick draws and 9 % of push draws are kept. What the kept ones span
   (5-95 %): the table's edge 0.34-0.41 m ahead, the robot 20 cm aside and turned 28 deg; the thermos 0.42-0.54 m
   ahead and over 30 cm across, the basket over 34 cm across and 50 deg of turn; the pushed basket 29 cm across.
   [v3: stance ±2 cm, ±4 cm aside, ±3 deg; thermos ±3 cm, basket ±2 cm and ±8 deg, pushed basket ±1.5 / 2.5 cm and
-  ±8 deg.] Beyond the arm's reach the robot has to step: the walk-up episodes (`--walk`) start 0.6-1.0 m back and
-  stand wherever the walk stops (within 6 cm and 5 deg).
+  ±8 deg.] v4 also keeps each object inside a robot-frame zone where the scripted demonstration works in physics,
+  not only in the plan (`robot_zone` in scene.json: the thermos 0.47-0.64 m ahead and -0.28-0.05 m aside, the basket
+  -0.12-0.15 m aside; the pushed basket -0.07-0.12 m aside and turned -18-15 deg), and a third of its picks stand in
+  the stance range's far half (`gen_mj.py --stance-x -0.06 0`: 0.40-0.46 m from the edge). Beyond the arm's reach
+  the robot has to step: the walk-up episodes (`--walk`, v1) start 0.6-1.0 m back and stand wherever the walk stops
+  (within 6 cm and 5 deg).
 - **Physics:** mass and friction (the thermos is empty: 0.22-0.38 kg). Contact uses MuJoCo's elliptic friction cone with
   impratio 10: under the default pyramidal cone a squeezed thermos creeps out of the fingers.
 - **Grasp:** half the picks arrive up to 3 cm off the thermos and correct on the way down, so the data shows the
@@ -50,12 +56,15 @@ What each episode randomizes (from the run after v3; v3's in brackets):
 - **Timing:** phase durations.
 - **Camera:** the head on its measured seat ±4 deg (the seat's and the mount's play), roll ±2 deg, place ±4 mm, the
   image 20-60 ms older than the joint state [the ZED with the head pitched 20 ±3 deg down, roll ±1 deg, 40-100 ms].
-- **Thermos:** its look turned about its axis, any angle (the run after v3; it is round, so only the look turns): the
-  label and the logo anywhere, and the side no frame of the video saw (its height's colour) [v1-v3: as filmed].
+- **Thermos:** its look turned about its axis (v4; it is round, so only the look turns), within the side the video saw
+  well: the robot's camera faces its side at -75 to 45 deg of turn (`object_splat.py`'s spin_deg) [v1-v3: as filmed].
 - **Look:** the robot as the lab's G1 looks (Unitree's photos): matte black Dex3 hands, silver-grey anodised arms and
   torso with highlights, the wrist's clevises grey, the wrist roll motor's ring, the waist, pelvis, hip pitch, feet
   and head dark [v1-v3: wrist pitch and yaw links dark, waist grey]; their shades, the highlights and the light are
   randomized, as are image gain, offset, contrast and noise. GR00T adds its own colour jitter in training.
+- **Camera colours:** with `assets/camera_color.json` (`camera_color.py`, from a colour chart photographed by the phone
+  and by the head camera, as LEGS calibrates its renders), every head-camera image is mapped to the robot camera's
+  colours before the augmentation above. Not made yet (needs the photo pair); without it the images keep the phone's.
 
 What a demonstration must pass to be kept: the task's own check; the thermos never within 20 cm of the camera and the
 hands never within 15 cm; the thermos moved at most 3 cm by the closing fingers and tilted at most 25 deg in the hand;
@@ -114,6 +123,29 @@ move the basket 6+ cm left, upright, at most 8 cm forward or back.
   sample squarely: 125 frames, 11 per sample in the median), gives the band and the lid their neutral grey, and fits
   how each height shines with the view (spherical harmonics of degree 2 per 4 mm of height, pooled round the axis), so
   the paint's sheen and the band's glints follow the camera and the thermos may be turned.
+- The baked thermos still looked like a game asset next to the room: flat discs on a perfect surface, no texture finer
+  than the samples. `object_splat.py` trains the thermos' own Gaussians (starting from the bake's) against the 125
+  train frames that see it, inside its SAM2 masks, the render composited over a random colour (so it must be opaque
+  exactly where the mask is), each frame with its own colour gain and offset (the phone's exposure, dropped after);
+  the Gaussians stay within 5 mm of the fitted shape the physics uses. Held-out frames inside the mask: 22.0 dB
+  (bake) to 28.0 dB. The Gaussians at the outline also learnt the table and the wall behind the mask's edge and
+  showed them as white streaks when the thermos turned, so a 3 px band at the mask's edge is left out (25.7 dB, no
+  streaks); Gaussians no frame saw straight on (31 %, the far side) go back to the bake's smooth colours, and the
+  spin keeps the robot's camera on the seen side. Training only the Gaussians that face each frame (22.4 dB) did not
+  help. v3's policy, trained on the mesh-textured thermos with the ZED view, still put the new thermos in the basket
+  20 of 20 times (its own evaluation's seeds).
+- The basket is already the room splat's own Gaussians, trained on the video. Training them alone inside the basket's
+  SAM2 masks changed nothing (held-out 27.0 dB before and after), so the basket stays as it is.
+- How far from the table: the stance is bounded by the arm. Nearer than 0.34 m (pelvis to the table's edge) the
+  standing fingertips rest on the table; the far end is the reach, ~0.44 m for the pick and ~0.40 m for the push in
+  v4's data (successful episodes per 2 cm of distance stay at 65-76 % for the pick up to 0.44 m). Letting the waist
+  lean 0.3 rad instead of 0.2 in the pick did not do better (63 % against 71 %). Short walk-ins (10-50 cm back) did
+  not work: below ~0.25 m/s SONIC's planner does not step, above it each start goes 15-30 cm, and it stops 5 cm and
+  5 deg off, after which the plan from where it stands fails for most draws.
+- The plan check passes places where the demonstration then fails in physics: the first v4 batch slipped or dropped
+  the thermos when it stood nearer than 0.47 m or further right than -0.28 m (29 of 41 picks), and pushed the basket
+  forward when it stood right of -0.07 m or turned past -18 deg. The robot-frame zones above raised the successful
+  share from 46 % to 71 % (pick) and 29 % to 55 % (push).
 
 ## Results, v1 (2026-12-11, glue push, before the fixes above)
 
@@ -164,6 +196,39 @@ v3's picks were planned with the straight reach of dec2c32's parent (the hand ri
 pushes with dec2c32's (rising first). Datasets, checkpoints, episodes, renders and evaluation videos:
 `s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-11/{v2,v3}/` (`data`, `ds`, `ckpt`, `eval`).
 
+## Results, v4 (2026-12-12): the OAK-D W, wide draws, the trained thermos
+
+GR00T N1.7-3B from its base, pick + push at batch 32; 20 episodes per task on seeds 9000+ (never trained on), no pushes,
+the camera, look and physics randomized as in training. "Wide": the objects and stance drawn as v4's data
+(0.34-0.46 m from the table, ±15 cm aside, ±15 deg, the objects as above); "narrow": as v3 (0.36 m, ±2 cm, ±4 cm aside,
+±3 deg, the objects ±2-3 cm).
+
+| Data (rendered for the OAK-D W, v4's renderer) | Steps | Pick, wide | Push, wide | Pick, narrow | Push, narrow |
+|---|---|---|---|---|---|
+| v4: 250 picks, 202 pushes, wide draws | 2500 | 11 / 20 | 17 / 20 | 10 / 20 | 19 / 20 |
+| v4 | 6000 | 8 / 20 | 15 / 20 | | |
+| v3's episodes: 185 picks, 234 pushes, narrow draws | 2500 | | | 17 / 20 | |
+
+No falls. The missed picks knock the thermos 5-10 cm and never lift it. More steps did not help (loss 0.061 at 2500,
+0.047 at 6000); v3's narrow episodes rendered the same way pick 17 / 20 at v3's placement where v4's wide ones pick
+10 / 20: the wide draws thin the demonstrations near any one placement, and the policy's grasp is not yet precise
+across them.
+
+All of these were rendered with the table drawn over the things' lower parts (next finding): the runs are being
+repeated with the fix.
+
+- **The table drawn over the things:** the renderer puts the room and the things together by depth, and the room's
+  expected depth over the table is pulled towards the camera by the table's wide Gaussians and the haze above it.
+  From the OAK's upright head the view grazes the table and the pull exceeds 10 cm, more than the 5 cm allowed: the
+  table showed over the basket's floor and inner walls (white sheets inside it) and over the thermos' foot, as if both
+  sat in the table (the ZED, 20 deg further down, saw less of it). `splat_scene.py` now draws whatever of a thing is
+  nearer than where the ray meets the table's top in front of the room, drops the room's Gaussians standing on the
+  table (haze; nothing of the room stands there), and clears and refills the table 5 cm round the basket's filmed
+  place.
+
+Checkpoints, datasets, episodes and evaluations: `s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-12/`
+(`v4`: `ckpt`, `ckpt_6k`, `ds`, `data`, `eval`, `eval_6k`, `eval_narrow`; `v3oak`).
+
 ## Deploying
 
 - **Wire fix first:** Controls #596 must be merged first. Before it, the robot's bridge sends the hand state in another order than every unitree_g1_sonic dataset has.
@@ -171,8 +236,9 @@ pushes with dec2c32's (rising first). Datasets, checkpoints, episodes, renders a
 - **Camera:** v1-v3 are trained on the ZED Mini's left eye in colour (`ETHRC_CAMERA_ZED_LEFT_COLOR=1`) with the head
   pitched 20 deg down; the head now carries the OAK-D W in the crown mount (humanoid-urdf camera0, the camera SLAM
   uses), which the run after v3 is rendered for: its colour stream as the bridge's `camera/head`, the head on its seat.
-- **Placement:** stand the robot with the table's edge 0.36-0.37 m ahead of the pelvis (nearer, the standing fingertips
-  rest on the table), the objects as in the table above.
+- **Placement:** stand the robot with the table's edge 0.36-0.37 m ahead of the pelvis for v1-v3 (nearer, the standing
+  fingertips rest on the table), the objects as in the table above; v4 is trained for 0.34-0.44 m (pick) and
+  0.34-0.40 m (push), ±15 cm aside and ±15 deg.
 - **SONIC bundle:** `gear-sonic-v1.1`, latent space `sonic.nvidia.com/v1.1`. The tokens are that decoder's; the low-latency bundle has another space.
 - **Server:** run the checkpoint with `vla/serve.py --model-path CKPT` (in Isaac-GR00T's venv) on a GPU reachable from
   the robot: Isaac-GR00T's server, which crops the head camera's image as the training images were (the checkpoint's

@@ -30,6 +30,8 @@ def build():
     e=np.roll(hull,-1,0)-hull; nrm=np.stack([-e[:,1],e[:,0]],1); nrm/=np.linalg.norm(nrm,axis=1,keepdims=True)
     if ((c-hull[0])@nrm[0])<0: nrm=-nrm
     ins[k]=(((Q[k][:,None]-hull[None])*nrm[None]).sum(-1)>0).all(1)
+    # and 5 cm round it: the table's shadowed patch under and beside the basket showed wherever the basket was moved
+    insx=np.zeros(n,bool); insx[k]=(((Q[k][:,None]-hull[None])*nrm[None]).sum(-1)>-.05).all(1)
     own[ins&((h>.006)|((h>-.02)&(C[:,0]-C[:,2]>.12)))&(h<.26)]=2
     for i,(x,y) in enumerate(BOT):
         r=np.hypot(Q[:,0]-x,Q[:,1]-y); d=np.min([np.hypot(Q[:,0]-a,Q[:,1]-b) for a,b in BOT],0)
@@ -44,7 +46,8 @@ def build():
     if ((fh.mean(0)-fh[0])@fn[0])<0: fn=-fn
     own_bad|=(own==2)&((h<.001)|((h<.03)&~(((Q[:,None]-fh[None])*fn[None]).sum(-1)>-.004).all(1)))
     slab=(abs(Q[:,0])<.40)&(abs(Q[:,1])<.695)&(h>-.12)&(h<.02)&(own==0); gone=np.zeros(n,bool); ks=np.flatnonzero(slab)
-    infoot=(((Q[ks][:,None]-fh[None])*fn[None]).sum(-1)>-.006).all(1); tape=(lum[ks]<.35)&(chroma[ks]<.12)&(Q[ks,0]<-.2); gone[ks]=infoot|(ins[ks]&~tape)
+    infoot=(((Q[ks][:,None]-fh[None])*fn[None]).sum(-1)>-.006).all(1); tape=(lum[ks]<.35)&(chroma[ks]<.12)&(Q[ks,0]<-.2); gone[ks]=infoot|((ins[ks]|insx[ks])&~tape)
+    gone|=(own==0)&(abs(Q[:,0])<.39)&(abs(Q[:,1])<.685)&(h>.006)&(h<.40)  # nothing else stands on the table: haze
     for x,y in BOT: gone|=slab&(np.hypot(Q[:,0]-x,Q[:,1]-y)<.05)
     gone|=near&(own==0)&(np.hypot(Q[:,0]+.117,Q[:,1]+.523)<.062)&(h>-.12)
     for a,b,w in [((.065,.235),(-.18,.180),.016),((.055,.376),(.125,.456),.02),((-.32,.253),(-.308,.468),.011)]: gone|=slab&(seg_dist(Q,a,b)<w)
@@ -56,7 +59,7 @@ def build():
     surf=near&(own==0)&white&(abs(h)<.012)&(op>.3)&(S.max(1)<.08)
     def cell(mask_fn,lo,hi):
         s=.004; X,Y=np.meshgrid(np.arange(lo[0],hi[0],s),np.arange(lo[1],hi[1],s)); G=np.stack([X.ravel(),Y.ravel()],1); return G[mask_fn(G)]
-    G=[cell(lambda G:(((G[:,None]-hull[None])*nrm[None]).sum(-1)>-.004).all(1),hull.min(0),hull.max(0))]
+    G=[cell(lambda G:(((G[:,None]-hull[None])*nrm[None]).sum(-1)>-.05).all(1),hull.min(0)-.05,hull.max(0)+.05)]
     for x,y in BOT+[(-.117,-.523)]: G.append(cell(lambda G:np.hypot(G[:,0]-x,G[:,1]-y)<.10,(x-.105,y-.105),(x+.105,y+.105)))
     for a,b,w in [((.065,.235),(-.18,.180),.017),((.055,.376),(.125,.456),.021),((-.32,.253),(-.308,.468),.012)]:
         lo,hi=np.minimum(a,b)-.02,np.maximum(a,b)+.02; G.append(cell(lambda G:seg_dist(G,a,b)<w,lo,hi))
@@ -132,6 +135,13 @@ class Scene:
             near=torch.cdist(Q[k],Fw[:,:2]).min(1).values
             shade[k]=shade[k]*(1-.5*torch.exp(-(near/.016)**2)*math.exp(-max(zf,0.)/.035))
         return shade
+    def table_depth(s,T_wc,K,W,H):
+        """The camera depth at which each pixel's ray meets the table's top (inf where it misses the table)."""
+        v,u=torch.meshgrid(torch.arange(H,device=D,dtype=torch.float32)+.5,torch.arange(W,device=D,dtype=torch.float32)+.5,indexing='ij')
+        d=torch.stack([(u-K[0,2])/K[0,0],(v-K[1,2])/K[1,1],torch.ones_like(u)],-1)@T_wc[:3,:3].T; e=T_wc[:3,3]
+        z=(TOP-e[2])/torch.where(d[...,2].abs()>1e-6,d[...,2],torch.full_like(u,-1e-6)); p=e[:2]+z[...,None]*d[...,:2]
+        hit=(z>0)&(p[...,0].abs()<.40)&(p[...,1].abs()<.695)
+        return torch.where(hit,z,torch.full_like(z,float('inf')))
     def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True):
         """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood).
         layered: the room and the things (with extra, the robot) are rasterized apart and put together by depth, so that
@@ -163,9 +173,13 @@ class Scene:
             layers.append((out[0,...,:3],out[0,...,3],a[0,...,0]))
         (cA,dA,aA),(cB,dB,aB)=layers
         # a thing counts as in front up to 5 cm behind the room's expected depth: that depth is pulled towards the camera
-        # by the table's wide Gaussians (centred nearer than where the ray meets the table), and nothing stands that
-        # close behind a room surface (everything is on the table, in front of the wall)
-        front=((dB<dA+.05)|(aA<.05))&(aB>1e-4)
+        # by the table's wide Gaussians (centred nearer than where the ray meets the table) and the haze over it, and
+        # nothing stands that close behind a room surface (everything is on the table, in front of the wall). From the
+        # OAK's upright head the view grazes the table and the pull is over 10 cm: the basket's floor and inner walls and
+        # the thermos' foot sank into the table. Nothing of the room stands on the table, so whatever of a thing is
+        # nearer than where the ray meets the table's top is in front.
+        dT=s.table_depth(T_wc,K,W,H)
+        front=((dB<dA+.05)|(aA<.05)|(torch.isfinite(dT)&(dB<dT+.005)))&(aB>1e-4)
         im=torch.where(front[...,None],cB+(1-aB)[...,None]*cA,cA+(1-aA)[...,None]*cB)
         a=1-(1-aA)*(1-aB); im=im+(1-a)[...,None]*bgt
         return im.clamp(0,1),(torch.where(front,dB,dA) if 'D' in mode else None),a
