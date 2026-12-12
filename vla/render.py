@@ -31,6 +31,7 @@ sys.path.insert(0, str(HERE))
 import splat_scene as ss  # noqa: E402
 from camera import rpy, torso_to_camera  # noqa: E402
 from scene import thermos_spin_deg  # noqa: E402
+import camera_color  # noqa: E402
 
 D = ss.D
 OWNER = {n: i for i, n in enumerate(ss.NAMES)}
@@ -177,6 +178,7 @@ class ZedView:
         self.mx, self.my, self.cw, self.ch, K = lens_maps()
         self.Kc = torch.tensor(K, device=D, dtype=torch.float32)
         self.Ko = ss.cam(UP * OW, UP * OH, 62)  # the observer too is rendered at twice its size and area-averaged
+        self.color = camera_color.load(assets)  # the robot camera's colours from the phone's, if calibrated
         self._sel = {}
 
     def frame(self, bodies: np.ndarray, body_names: list, objects: dict, rfr: np.ndarray, task: str, head_rad: float,
@@ -225,6 +227,7 @@ class ZedView:
         im = self.cv2.remap(im.cpu().numpy(), self.mx, self.my, self.cv2.INTER_LINEAR,
                             borderMode=self.cv2.BORDER_CONSTANT)
         im = self.cv2.resize(im, (W, H), interpolation=self.cv2.INTER_AREA)
+        im = camera_color.apply(im, self.color)
         return (np.clip(im, 0, 1) * 255).astype(np.uint8)
 
 
@@ -252,6 +255,8 @@ def main() -> None:
     robot = Robot(a.assets / "robot_points.npz")
     mx, my, cw, ch, K = lens_maps()
     Kc = torch.tensor(K, device=D, dtype=torch.float32)
+    color = camera_color.load(a.assets)
+    print("robot camera colours:", "camera_color.json" if color is not None else "the phone's (no camera_color.json)", flush=True)
     eps = sorted(e for d in a.dirs for e in d.rglob("ep_*.json") if not e.name.endswith("_render.json"))
     si, sn = (int(v) for v in a.shard.split("/"))
     eps = eps[si::sn][::-1] if a.reverse else eps[si::sn]
@@ -340,6 +345,7 @@ def main() -> None:
             im = im.cpu().numpy()
             im = cv2.remap(im, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
             im = cv2.resize(im, (W, H), interpolation=cv2.INTER_AREA)
+            im = camera_color.apply(im, color)
             im = ((im - 0.5) * contrast + 0.5) * gain + offset
             im = im + rng.normal(0.0, noise, im.shape)
             last = (np.clip(im, 0, 1) * 255).astype(np.uint8)
