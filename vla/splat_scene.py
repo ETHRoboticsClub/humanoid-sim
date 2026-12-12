@@ -71,16 +71,23 @@ def build():
     # (spherical harmonics of degree 1-2, the same on r, g and b); without them, the mesh's own texture
     import os; tp=os.path.join(os.path.dirname(os.path.abspath(__file__)),'assets','thermos_points.npz')
     at=np.array(json.load(open('/viz/prop.json'))['position_m'])
-    if os.path.exists(tp):
+    sp=os.path.join(os.path.dirname(tp),'thermos_splat.npz')  # object_splat.py: its own splat, trained on the video
+    if os.path.exists(sp):
+        z=np.load(sp); m=len(z['means']); shv=None; print('thermos: trained splat',sp,'held-out PSNR',z['psnr_test'])
+    elif os.path.exists(tp):
         z=np.load(tp); pts,N,tc=z['pts'].astype(np.float64),z['normals'].astype(np.float64),z['rgb']; m=len(pts); shv=z['sh']; print('thermos: baked',tp)
     else:
         tm=trimesh.load('/viz/thermos.glb',force='mesh',process=False); m=140000; pts,fi=trimesh.sample.sample_surface(tm,m,seed=0)
         bary=trimesh.triangles.points_to_barycentric(tm.triangles[fi],pts); uv=(tm.visual.uv[tm.faces[fi]]*bary[...,None]).sum(1); im=np.asarray(tm.visual.material.baseColorTexture.convert('RGB'),np.float32)/255
         H,W=im.shape[:2]; tc=im[np.clip(((1-uv[:,1])*H).astype(int),0,H-1),np.clip((uv[:,0]*W).astype(int),0,W-1)]; N=tm.face_normals[fi]; shv=None; print('thermos: mesh texture')
-    f=np.zeros((m,59),np.float32); f[:,:3]=pts+at; f[:,3:6]=(tc-.5)/.28209; f[:,51]=5; f[:,52:54]=np.log(.0011); f[:,54]=np.log(.0002)
-    if shv is not None:
-        for c in range(3): f[:,6+15*c:6+15*c+8]=shv
-    q=np.zeros((m,4)); q[:,0]=1+N[:,2]; q[:,1]=-N[:,1]; q[:,2]=N[:,0]; bad=q[:,0]<1e-5; q[bad]=[0,1,0,0]; f[:,55:]=q/np.linalg.norm(q,axis=1,keepdims=True)
+    f=np.zeros((m,59),np.float32)
+    if os.path.exists(sp):  # already where the thermos was filmed (room frame); gsplat's channel-major SH layout
+        f[:,:3]=z['means']; f[:,3:6]=z['sh0']; f[:,6:51]=z['shN'].transpose(0,2,1).reshape(m,45); f[:,51]=z['opacities']; f[:,52:55]=z['scales']; f[:,55:59]=z['quats']
+    else:
+        f[:,:3]=pts+at; f[:,3:6]=(tc-.5)/.28209; f[:,51]=5; f[:,52:54]=np.log(.0011); f[:,54]=np.log(.0002)
+        if shv is not None:
+            for c in range(3): f[:,6+15*c:6+15*c+8]=shv
+        q=np.zeros((m,4)); q[:,0]=1+N[:,2]; q[:,1]=-N[:,1]; q[:,2]=N[:,0]; bad=q[:,0]<1e-5; q[bad]=[0,1,0,0]; f[:,55:]=q/np.linalg.norm(q,axis=1,keepdims=True)
     g=np.concatenate([g,f]); own=np.concatenate([own,np.ones(m,np.int32)]); patch=np.concatenate([patch,np.zeros(m,bool)])
     # what is left of the real thermos' volume in the splat (train_masked.py saw nothing there)
     r=np.hypot(g[:,0]-at[0],g[:,1]-at[1]); left=(own==0)&(r<.055)&(g[:,2]>TOP+.004)&(g[:,2]<TOP+.3); g[left,51]=-20

@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import splat_scene as ss  # noqa: E402
 from camera import rpy, torso_to_camera  # noqa: E402
+from scene import thermos_spin_deg  # noqa: E402
 
 D = ss.D
 OWNER = {n: i for i, n in enumerate(ss.NAMES)}
@@ -274,9 +275,9 @@ def main() -> None:
         contrast = rng.uniform(0.9, 1.1)
         noise = rng.uniform(0.004, 0.015)
         look = draw_look(rng)
-        # the thermos is round, so its look may turn about its axis: the label and the logo anywhere, the side no
-        # frame of the video saw too
-        spin = {"thermos": float(rng.uniform(-180.0, 180.0))} if "thermos" in m["objects"] else {}
+        # the thermos is round, so its look may turn about its axis: the label anywhere within the side the video saw
+        # well (object_splat.py's spin_deg; the far side of its trained splat is not)
+        spin = {"thermos": thermos_spin_deg(rng, HERE / "assets")} if "thermos" in m["objects"] else {}
         draw = dict(spin_deg={k: round(v, 1) for k, v in spin.items()}, head_deg=round(math.degrees(head), 2), cam_roll_deg=round(math.degrees(cam_roll), 2),
                     cam_shift_m=cam_shift.round(4).tolist(), image_delay_ticks=delay, gain=gain.round(3).tolist(),
                     offset=offset.round(3).tolist(), contrast=round(contrast, 3), noise=round(noise, 4),

@@ -84,7 +84,7 @@ def main() -> None:
     from camera import thermos_axis, torso_to_camera
     from kinematics import Urdf
     from plan import plan_episode
-    from scene import draw_scene
+    from scene import draw_scene, thermos_spin_deg
     import policy_image
     from gen_mj import CLEAR_HAND_M, CLEAR_THERMOS_M, HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
@@ -146,7 +146,7 @@ def main() -> None:
         physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
         physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
         prompt = str(rng.choice(PROMPTS[args.task]))
-        look = {"spin": {"thermos": float(rng.uniform(-180.0, 180.0))}} if "thermos" in placed else {}
+        look = {"spin": {"thermos": thermos_spin_deg(rng, HERE / "assets")}} if "thermos" in placed else {}
         original = up.add_environment
 
         def add_env(spec, environment):
@@ -337,8 +337,10 @@ def main() -> None:
         too_close = clear["thermos"] < CLEAR_THERMOS_M or clear["hand"] < CLEAR_HAND_M
         ok = ok and not too_close
         detail.update(zed_clearance_m={k: round(v, 3) for k, v in clear.items() if v < 9.0}, too_close_to_zed=too_close)
+        edge_x = cfg["table"]["center_xy_m"][0] - cfg["table"]["half_xy_m"][0]
         r = dict(episode=ep, task=args.task, prompt=prompt, success=ok, fell=fell, calls=calls,
-                 mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1), **detail)
+                 mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1),
+                 pelvis_to_edge_m=round(float(edge_x - rfr[0, 3]), 3), stance_yaw_deg=round(math.degrees(yaw), 1), **detail)
         results.append(r)
         print("EVAL " + json.dumps(r), flush=True)
         if frames_ego:

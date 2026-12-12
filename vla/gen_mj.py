@@ -131,6 +131,8 @@ def main() -> None:
     p.add_argument("--plan-opts", default="{}", help="JSON overrides of plan.py's PICK knobs")
     p.add_argument("--walk", action="store_true", help="start 0.6-1.0 m back from the stance and walk up to it first "
                    "(SONIC's planner, velocity commands), then do the task")
+    p.add_argument("--stance-x", type=float, nargs=2, help="the stance's offset toward the table, drawn in [LO, HI] m "
+                   "(scene.json's stance x_m otherwise): -0.06 0 stands 0.40-0.46 m from the edge, the far half")
     args = p.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -174,6 +176,8 @@ def main() -> None:
     urdf = Urdf(urdf_path)
     scene = Scene(Path(args.assets))
     cfg = scene.cfg
+    if args.stance_x:
+        cfg["stance"]["x_m"] = list(args.stance_x)
     rng = np.random.default_rng(args.seed)
     plan_opts = json.loads(args.plan_opts)
     T_tc = torso_to_camera(Path(args.assets) / "g1.urdf", math.radians(HEAD_DEG))  # the camera mount, as render.py has it
