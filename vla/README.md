@@ -211,6 +211,7 @@ the camera, look and physics randomized as in training. "Wide": the objects and 
 | v4's episodes, rendered with the fix below (v4fix) | 2500 | 13 / 20 | 15 / 20 | 14 / 20 | 16 / 20 |
 | v4fix's and v3's episodes together (v5) | 2500 | 4 / 20 | 16 / 20 | 9 / 20 | 14 / 20 |
 | v4fix's and 296 more wide picks: 546 picks, 202 pushes (v6) | 2500 | 15 / 40 | 15 / 20 | 9 / 20 | 13 / 20 |
+| v6's episodes, the table top redrawn (v7, 3def88e) | 2500 | 22 / 40 | 17 / 20 | 13 / 20 | 14 / 20 |
 
 No falls. The missed picks knock the thermos 5-10 cm and never lift it. More steps did not help (loss 0.061 at 2500,
 0.047 at 6000); v3's narrow episodes rendered the same way pick 17 / 20 at v3's placement where v4's wide ones pick
@@ -221,7 +222,8 @@ The rows above v4fix were rendered with the table drawn over the things' lower p
 the picks rose (27 of 40 against 21 of 40) and the pushes fell (31 of 40 against 36 of 40); with 20 episodes a cell
 these moves are within what repeated runs give.
 
-Neither more of the same kind of data helped: v3's narrow episodes mixed in (v5) and 296 more wide picks (v6, the
+The table top redrawn (the grey-stain finding below) raised v6's picks from 15 to 22 of 40 (v7). Neither more of the
+same kind of data helped: v3's narrow episodes mixed in (v5) and 296 more wide picks (v6, the
 wide picks counted on 40 episodes) both picked less often than v4fix. 22 of v6's 25 missed picks never lifted the
 thermos. The scripted demonstrations themselves were the next suspect (the next finding).
 
