@@ -207,15 +207,17 @@ the camera, look and physics randomized as in training. "Wide": the objects and 
 |---|---|---|---|---|---|
 | v4: 250 picks, 202 pushes, wide draws | 2500 | 11 / 20 | 17 / 20 | 10 / 20 | 19 / 20 |
 | v4 | 6000 | 8 / 20 | 15 / 20 | | |
-| v3's episodes: 185 picks, 234 pushes, narrow draws | 2500 | | | 17 / 20 | |
+| v3's episodes: 185 picks, 234 pushes, narrow draws | 2500 | | | 17 / 20 | 17 / 20 |
+| v4's episodes, rendered with the fix below (v4fix) | 2500 | 13 / 20 | 15 / 20 | 14 / 20 | 16 / 20 |
 
 No falls. The missed picks knock the thermos 5-10 cm and never lift it. More steps did not help (loss 0.061 at 2500,
 0.047 at 6000); v3's narrow episodes rendered the same way pick 17 / 20 at v3's placement where v4's wide ones pick
 10 / 20: the wide draws thin the demonstrations near any one placement, and the policy's grasp is not yet precise
 across them.
 
-All of these were rendered with the table drawn over the things' lower parts (next finding): the runs are being
-repeated with the fix.
+The rows above v4fix were rendered with the table drawn over the things' lower parts (next finding). With it fixed
+the picks rose (27 of 40 against 21 of 40) and the pushes fell (31 of 40 against 36 of 40); with 20 episodes a cell
+these moves are within what repeated runs give.
 
 - **The table drawn over the things:** the renderer puts the room and the things together by depth, and the room's
   expected depth over the table is pulled towards the camera by the table's wide Gaussians and the haze above it.
@@ -227,7 +229,7 @@ repeated with the fix.
   place.
 
 Checkpoints, datasets, episodes and evaluations: `s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-12/`
-(`v4`: `ckpt`, `ckpt_6k`, `ds`, `data`, `eval`, `eval_6k`, `eval_narrow`; `v3oak`).
+(`v4`: `ckpt`, `ckpt_6k`, `ds`, `data`, `eval`, `eval_6k`, `eval_narrow`; `v3oak`; `v4fix`).
 
 ## Deploying
 
