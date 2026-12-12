@@ -227,6 +227,13 @@ these moves are within what repeated runs give.
   nearer than where the ray meets the table's top in front of the room, drops the room's Gaussians standing on the
   table (haze; nothing of the room stands there), and clears and refills the table 5 cm round the basket's filmed
   place.
+- **Grey stains on the table:** from the robot's head the view grazes the table's top, from lower and nearer than the
+  phone ever filmed it. There the view-dependent colour of the top's flat Gaussians turns grey, and the big Gaussians
+  under and beside the top, sorted by their centres, are drawn over it: grey streaks and blotches the real table does
+  not have (splats are only reliable near the views they were trained from). `splat_scene.py` (`retop`) draws the top
+  again as one opaque layer of 2 mm Gaussians, rasterized on its own and covering the room wherever the ray meets the
+  top. Its colour is the room seen from above (as the video saw it): the tape kept as rendered, everything else the
+  render's smooth trend (a quadratic in x and y), so the top is one plain material with its lighting gradient.
 
 Checkpoints, datasets, episodes and evaluations: `s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-12/`
 (`v4`: `ckpt`, `ckpt_6k`, `ds`, `data`, `eval`, `eval_6k`, `eval_narrow`; `v3oak`; `v4fix`).
