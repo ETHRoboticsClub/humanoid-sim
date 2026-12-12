@@ -46,8 +46,23 @@ class Plan:
         tags = self.info.get("tags", [])
         k1 = min(k1, len(self.tools))
         new = {j: self.body[j][k0:k1].copy() for j in ARM_JOINTS}
+        # the reach and the way home, when planned in joint space, keep their joints (re-solving them pose by pose took
+        # another way, the waist swinging 0.5 rad out and back): the correction at the last re-solved tick fades out
+        # over their first ROUTE_FADE ticks
+        routed = {p for p, kind in self.info.get("routes", {}).items() if kind != "bridge"}
+        off, k_off = None, None
         for k in range(k0, k1):
             T = self.tools[k]
+            if k < len(tags) and tags[k] in routed:
+                if off is None and k > k0:
+                    off = {j: new[j][k - 1 - k0] - self.body[j][k - 1] for j in ARM_JOINTS}
+                    k_off = k
+                if off is not None:
+                    w = 1.0 - quintic(min((k - k_off) / ROUTE_FADE, 1.0))
+                    for j in ARM_JOINTS:
+                        new[j][k - k0] = self.body[j][k] + off[j] * w
+                continue
+            off = None
             if T is None:
                 continue
             transit = k < len(tags) and tags[k] in TRANSIT
@@ -62,6 +77,7 @@ class Plan:
             self.body[j][k0:k1] = old + (_smooth(new[j], 3.0) - old) * w
 
 
+ROUTE_FADE = 15  # ticks
 REPLAN_FADE = 10  # ticks over which a closed-loop correction (gen_mj.py, every 10 ticks) blends in
 CHECK_STRIDE = 10  # a plan check (opts check=True, scene.py's draws) solves every 10th tick: 0.2 s apart
 
@@ -75,15 +91,16 @@ def _segments(phases: list[tuple[str, float]]) -> list[tuple[str, float, float]]
 
 
 def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, linear=(), pitch_max=None, check=False,
-          chains=(), table=None):
+          chains=(), boxes=()):
     """Targets per tick: the tool (grip point in the palm) along tool_at(phase, s), the right hand along hand_at. s eases
     in and out of each phase (quintic), except in the ``linear`` phases, which shape their own motion across phases,
     and in ``chains``: runs of phases the hand goes through as one motion, not stopping between them. A chain's path
     (its corners rounded) is solved at an even pace, then retimed in joint space: one minimum-jerk profile over the
     arm's joint-space path length, the run made longer where it would move the arm faster than ARM_SPEED_MAX.
-    The reach and the way home go in joint space (_route), straight or through a raised posture, wherever the open hand
-    then stays clear of the table (``table``: its top's centre in the pelvis frame and its half sizes); else along
-    the bridge below.
+    The reach (from the relaxed arm to the first tool pose) and the way home (from the last one) go in joint space,
+    straight or bent through a raised posture, wherever the open hand then stays clear of the ``boxes`` (each its top
+    face's frame in the pelvis frame, its half sizes and its height above that frame: the table's top, the basket);
+    else along the bridge below.
     With check, only whether the arm can follow: every CHECK_STRIDE-th tick, each solved fully, and no trajectory."""
     ik = FrameIK(urdf, PALM_LINK, ARM_JOINTS, tool=transform(p=grip.point_in_palm))
     # the waist may not lean back past BACK_LEAN_MAX: the IK otherwise leant it back 12-20 deg whenever the hand came
@@ -110,18 +127,22 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
     # waist back up to 18 deg to bring the hand home (the 12-11 pilot)
     rest = dict(q_relax)
     T_first = tool_at("__first__", 0.0)
+    i_home = [p[0] for p in phases].index("home")
+    T_back = tool_at(phases[i_home - 1][0], 1.0) if i_home > 0 else None  # where the way home starts
+    T_back = T_first if T_back is None else T_back
 
     def bridge(s, back):
         """The hand between the relaxed arm and the first tool pose: on the way out it rises before it comes forward
         and keeps its fingers down until it is over the table's height, on the way home the other way round. (In one
         straight line, turning as it went, the level fingers of the push grip touched the table's edge in 80 of 158
         pushes; the waist may not lean back to help, BACK_LEAN_MAX.)"""
-        u = 1.0 - s if back else s  # progress from the relaxed arm to the first tool pose
+        u = 1.0 - s if back else s  # progress from the relaxed arm to the first (or, home, the last) tool pose
+        Tf = T_back if back else T_first
         wz, wxy, wr = quintic(min(u / 0.75, 1.0)), quintic(max((u - 0.25) / 0.75, 0.0)), quintic(max((u - 0.3) / 0.7, 0.0))
         p = T_relax[:3, 3].copy()
-        p[:2] += (T_first[:2, 3] - T_relax[:2, 3]) * wxy
-        p[2] += (T_first[2, 3] - T_relax[2, 3]) * wz
-        return transform(_slerp(T_relax[:3, :3], T_first[:3, :3], wr), p)
+        p[:2] += (Tf[:2, 3] - T_relax[:2, 3]) * wxy
+        p[2] += (Tf[2, 3] - T_relax[2, 3]) * wz
+        return transform(_slerp(T_relax[:3, :3], Tf[:3, :3], wr), p)
     def path(name, s):
         T = tool_at(name, s)
         if T is None and name in ("reach", "home"):
@@ -165,20 +186,21 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
     routes, route_kind = {}, {}
 
     def clear(qs):
-        if table is None:
-            return True
-        Tt, half = table
-        inv = np.linalg.inv(Tt)
-        for q in qs:
-            Tp = inv @ ik.urdf.link_pose(PALM_LINK, q)
-            P = (Tp[:3, :3] @ HAND_POINTS.T).T + Tp[:3, 3]
-            if np.any((np.abs(P[:, 0]) < half[0] + 0.02) & (np.abs(P[:, 1]) < half[1] + 0.02) & (P[:, 2] < TABLE_CLEAR_M)):
-                return False
+        for Tb, half, top in boxes:
+            inv = np.linalg.inv(Tb)
+            for q in qs:
+                Tp = inv @ ik.urdf.link_pose(PALM_LINK, q)
+                P = (Tp[:3, :3] @ HAND_POINTS.T).T + Tp[:3, 3]
+                if np.any((np.abs(P[:, 0]) < half[0] + 0.02) & (np.abs(P[:, 1]) < half[1] + 0.02) & (P[:, 2] < top + TABLE_CLEAR_M)):
+                    return False
         return True
 
     def route(name, q0):
-        """The arm's way (s -> joint vector) from q0 to the first tool pose (the reach) or to the relaxed arm (home): a
-        quadratic in joint space, straight or bent through the posture at one of the bridge's raised poses."""
+        if not JOINT_ROUTES:
+            route_kind[name] = "bridge"
+            return None
+        """The arm's way (s -> joint vector) from q0 to the first tool pose (the reach) or to the relaxed arm (home), or
+        None when no candidate keeps the hand clear (the bridge is followed then)."""
         if name == "reach":
             q1 = ik.solve(T_first, q0, rest=rest, weights=WAIST_COST)[0]
             vias = [bridge(0.5, False), bridge(0.7, False)]
@@ -186,15 +208,27 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
             q1 = dict(q_relax)
             vias = [bridge(0.5, True), bridge(0.3, True)]
         a0, a1 = (np.array([q[j] for j in ARM_JOINTS]) for q in (q0, q1))
-        for kind, via in [("straight", None)] + [(f"via {i}", v) for i, v in enumerate(vias)]:
-            if via is None:
-                c = (a0 + a1) / 2
-            else:
-                qm = ik.solve(via, q0, rest=rest, weights=WAIST_COST)[0]
-                c = 2 * np.array([qm[j] for j in ARM_JOINTS]) - (a0 + a1) / 2
+        # a cubic in joint space: straight, else with the elbow bent further as it leaves and as it arrives (the hand
+        # comes up nearer the body first, as a person's does: the straight line swings the relaxed hand's fingers
+        # forward into the table's edge before they rise, and on the way home down past it), else through the posture
+        # at a raised pose of the bridge (its inverse kinematics swung the waist and the elbow about: the last resort)
+        e = ARM_JOINTS.index("right_elbow_joint")
+        cands = [("straight", (2 * a0 + a1) / 3, (a0 + 2 * a1) / 3)]
+        for dl in ELBOW_FLEX:
+            P1, P2 = (2 * a0 + a1) / 3, (a0 + 2 * a1) / 3
+            P1[e] -= dl  # the G1's elbow bends towards negative (0: the forearm level)
+            P2[e] -= dl
+            cands.append((f"elbow -{dl}", P1, P2))
+        for i, v in enumerate(vias):  # the waist held (with WAIST_COST it swung up to 0.5 rad out and back)
+            qv = ik.solve(v, q0, rest=rest, weights=VIA_COST)[0]
+            qm = np.array([qv[j] for j in ARM_JOINTS])
+            X = (8 * qm - a0 - a1) / 6  # the cubic with both inner points at X passes through qm halfway
+            cands.append((f"via {i}", X, X))
+        for kind, P1, P2 in cands:
+            def f(s, P1=P1, P2=P2):
+                u = 1 - s
+                return np.clip(u ** 3 * a0 + 3 * u * u * s * P1 + 3 * u * s * s * P2 + s ** 3 * a1, ik.lower, ik.upper)
 
-            def f(s, c=c):
-                return np.clip((1 - s) ** 2 * a0 + 2 * s * (1 - s) * c + s * s * a1, ik.lower, ik.upper)
             if clear([{**q0, **dict(zip(ARM_JOINTS, f(s)))} for s in np.linspace(0.0, 1.0, 41)]):
                 route_kind[name] = kind
                 return f
@@ -266,9 +300,12 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
 HAND_POINTS = np.array([[0.0, 0.0, 0.0], [0.087, 0.02, 0.04], [0.087, 0.02, -0.04], [0.087, -0.02, 0.04], [0.087, -0.02, -0.04],
                         [0.0, -0.02, 0.04], [0.0, -0.02, -0.04], [0.18, 0.0, 0.0285], [0.18, 0.0, -0.0285], [-0.028, 0.102, 0.0]])
 TABLE_CLEAR_M = 0.04
+JOINT_ROUTES = True
+VIA_COST = {"waist_yaw_joint": 200.0, "waist_pitch_joint": 200.0}
+ELBOW_FLEX = (0.4, 0.7, 1.0)  # rad: the reach's and the way home's extra elbow bend (cubic's inner points), in turn
 # The arm's top speed in a chain (rad/s, the joint-space norm, wrists at half weight): up to v7 the reach and the way home
 # peaked at 6-7 rad/s measured (9-11 in the reference), the arm flung up in a fraction of a second.
-ARM_SPEED_MAX = 1.5
+ARM_SPEED_MAX = 3.0
 ARM_SPEED_W = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5])  # ARM_JOINTS' order: waist yaw, pitch, ..., wrist
 
 
@@ -352,13 +389,8 @@ PICK = dict(palm_x=0.062, palm_y=0.057, seat=0.014, height=0.14, approach=0.18, 
             closed=(0.0, -1.047, -1.745, 1.571, 1.745, 1.571, 1.745), wobble_m=0.03, wobble_p=0.5,
             lift_clear=(0.03, 0.045), release_below=(0.05, 0.07), drop_near=(0.04, 0.08), drop_side=(0.02, 0.05),
             drop_inset=0.085, pitch=(0.15, 0.3))
-# Where the hand passes between the robot's side and the table (pelvis frame; z above the table top): the relaxed arm
-# holds the hand under the table's height, so it rises behind the table's edge first, crosses the edge 18 cm above the
-# top, and comes back the same way (plan._play's bridge). The table's edge is 0.36 m ahead of the pelvis
-# (make_assets.py). Nearer the body (0.24 m) the arm needed the waist to lean back up to 20 deg.
-READY = (0.32, -0.20, 0.18)
 BACK_LEAN_MAX = 0.06  # rad: how far the IK may lean the waist back
-TRANSIT = ("reach", "approach", "retreat", "withdraw", "home")  # phases whose tool path is only a way between places
+TRANSIT = ("reach", "retreat", "home")  # phases whose tool path is only a way between places
 # The idle left arm, and the right one at the end: further out and down than SONIC's standing arms, whose fingertips are
 # 0.28-0.30 m ahead at the table's height. Held that way, a hand touched the table's edge when the waist leant and the
 # left thumb the left hip when it turned (the 12-11 pilot). Left side; the right's roll is negated.
@@ -366,9 +398,14 @@ RELAXED = {"shoulder_pitch_joint": 0.2, "shoulder_roll_joint": 0.35, "elbow_join
 RELAX_S = 0.8  # the arms' move into it, from the start (the settle phase)
 
 
-def _table(objs, cfg):
-    """The table's top (its centre's frame, pelvis frame) and half sizes, when the caller placed it (objs["table"])."""
-    return (objs["table"], cfg["table"]["half_xy_m"]) if "table" in objs else None
+def _boxes(objs, cfg, basket=False):
+    """What the reach and the way home keep the hand clear of: the table's top (when the caller placed it, objs["table"])
+    and, with basket, the basket up to its rim."""
+    out = [(objs["table"], cfg["table"]["half_xy_m"], 0.0)] if "table" in objs else []
+    if basket:
+        o = cfg["objects"]["basket"]
+        out.append((objs["basket"], np.abs(np.array(o["rim_corners_local"])).max(0), o["rim_m"]))
+    return out
 
 
 def _inset(p, poly):
@@ -428,7 +465,6 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
 
     over = drop.copy()
     over[2] = base[2]
-    ready = np.array([READY[0], READY[1], base[2] + READY[2]])  # base[2]: the table's top
     above = base + delta + off_palm + np.array([0.0, 0.0, grip.height_m + grip.approach_m])
     # lift, carry and lower are one motion: the foot rises straight up until it is over the rim, goes across while the
     # rise ends, and starts down only once the thermos is over the basket (progress g over the three phases)
@@ -445,12 +481,10 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
         return tool(base + (over - base) * u, z)
 
     def tool_at(name, s):
-        if name == "__first__":
-            return transform(R, ready)
+        if name == "__first__":  # the reach ends above the grip (up to v8 it went to a waypoint behind the table's edge
+            return transform(R, above)  # first: the elbow straightened and bent again, 1.5 rad of detour)
         if name in ("settle", "reach", "home"):
             return None
-        if name == "approach":
-            return transform(R, ready + (above - ready) * s)
         if name == "descend":
             return tool(base + wob(s) + off_palm, grip.approach_m * (1 - s))
         if name == "close":  # the palm onto the thermos in the first half, before the fingers reach it
@@ -464,9 +498,6 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return tool(over, release_dz)
         if name == "retreat":  # the open hand up a little and out to the right, clear of the thermos and the rim
             return tool(over + (retreat_to - over) * s, release_dz + (retreat_dz - release_dz) * s)
-        if name == "withdraw":  # back over the table's edge to where it rose
-            p0 = retreat_to + np.array([0.0, 0.0, grip.height_m + retreat_dz])
-            return transform(R, p0 + (ready - p0) * s)
         raise KeyError(name)
 
     ho, hc = np.array(HAND_OPEN), np.array(o["closed"])
@@ -474,7 +505,7 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     def hand_at(name, s):
         if name == "settle":
             return ho * s
-        if name in ("reach", "approach", "descend"):
+        if name in ("reach", "descend"):
             return ho
         if name == "close":
             return ho + (hc - ho) * s
@@ -482,21 +513,21 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return hc
         if name == "open":
             return hc + (ho - hc) * s
-        if name in ("retreat", "withdraw"):
+        if name == "retreat":
             return ho
         return ho * (1 - s)
 
     sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
-    phases = [("settle", RELAX_S), ("reach", sp(1.0, 1.3)), ("approach", sp(0.9, 1.2)), ("descend", sp(1.2, 1.5)),
+    phases = [("settle", RELAX_S), ("reach", sp(1.4, 1.8)), ("descend", sp(1.2, 1.5)),
               ("close", o["close_s"]), ("squeeze", o["squeeze_s"]),
               ("lift", 0.3 * tr), ("carry", 0.48 * tr), ("lower", 0.22 * tr), ("open", 0.6), ("retreat", 0.6),
-              ("withdraw", sp(1.0, 1.3)), ("home", sp(1.0, 1.3))]
+              ("home", sp(1.4, 1.8))]
     # one motion each from the relaxed arm down to the grip and from the release back home (they stopped at every
     # phase's end before: a jerky, robotic look in every episode up to v7)
     t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip,
                                                         linear=tuple(split), check=bool(o.get("check")),
-                                                        chains=(("reach", "approach", "descend"), ("retreat", "withdraw", "home")),
-                                                        table=_table(objs, cfg))
+                                                        chains=(("reach", "descend"), ("retreat", "home")),
+                                                        boxes=_boxes(objs, cfg, basket=True))
     if worst[0] > 0.015 or worst[1] > 0.15:
         return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]}")
     if o.get("check"):
@@ -575,19 +606,15 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     push = rng.uniform(0.15, 0.21)
     start = wall - n_in * gap
     end = wall + n_in * push
-    ready = np.array([READY[0], READY[1], bk[2, 3] + READY[2]])  # bk[2, 3]: the table's top
-    lifted = end - n_in * 0.06 + np.array([0.0, 0.0, 0.12])
 
     def tool(p, dz):
         return transform(R, p + np.array([0.0, 0.0, dz]))
 
     def tool_at(name, s):
-        if name == "__first__":
-            return transform(R, ready)
+        if name == "__first__":  # the reach ends above where the palm goes down beside the wall
+            return transform(R, start + np.array([0.0, 0.0, grip.approach_m]))
         if name in ("settle", "reach", "home"):
             return None
-        if name == "approach":
-            return transform(R, ready + (start + np.array([0.0, 0.0, grip.approach_m]) - ready) * s)
         if name == "descend":
             return tool(start, grip.approach_m * (1 - s))
         if name == "push":
@@ -596,20 +623,18 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return tool(end - n_in * 0.06 * s, 0.0)
         if name == "lift":
             return tool(end - n_in * 0.06, 0.12 * s)
-        if name == "withdraw":
-            return transform(R, lifted + (ready - lifted) * s)
         raise KeyError(name)
 
     ho = np.array(HAND_OPEN)
     hand_at = lambda name, s: ho * s if name == "settle" else (ho * (1 - s) if name == "home" else ho)  # noqa: E731
     sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
-    phases = [("settle", RELAX_S), ("reach", sp(1.0, 1.3)), ("approach", sp(0.9, 1.2)), ("descend", sp(1.0, 1.3)),
-              ("push", sp(2.0, 2.6)), ("back", 0.5), ("lift", 0.8), ("withdraw", sp(1.0, 1.3)), ("home", sp(1.0, 1.3))]
+    phases = [("settle", RELAX_S), ("reach", sp(1.4, 1.8)), ("descend", sp(1.0, 1.3)),
+              ("push", sp(2.0, 2.6)), ("back", 0.5), ("lift", 0.8), ("home", sp(1.4, 1.8))]
     # more lean than the pick's: the wall is lower and the basket further left
     t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip, pitch_max=PUSH_LEAN,
                                                         check=bool((opts or {}).get("check")),
-                                                        chains=(("reach", "approach", "descend"), ("back", "lift", "withdraw", "home")),
-                                                        table=_table(objs, cfg))
+                                                        chains=(("reach", "descend"), ("back", "lift", "home")),
+                                                        boxes=_boxes(objs, cfg))
     if worst[0] > 0.015 or worst[1] > 0.15:
         return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]} (wall {np.round(wall, 3).tolist()})")
     if (opts or {}).get("check"):

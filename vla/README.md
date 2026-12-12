@@ -209,6 +209,8 @@ the camera, look and physics randomized as in training. "Wide": the objects and 
 | v4 | 6000 | 8 / 20 | 15 / 20 | | |
 | v3's episodes: 185 picks, 234 pushes, narrow draws | 2500 | | | 17 / 20 | 17 / 20 |
 | v4's episodes, rendered with the fix below (v4fix) | 2500 | 13 / 20 | 15 / 20 | 14 / 20 | 16 / 20 |
+| v4fix's and v3's episodes together (v5) | 2500 | 4 / 20 | 16 / 20 | 9 / 20 | 14 / 20 |
+| v4fix's and 296 more wide picks: 546 picks, 202 pushes (v6) | 2500 | 15 / 40 | 15 / 20 | 9 / 20 | 13 / 20 |
 
 No falls. The missed picks knock the thermos 5-10 cm and never lift it. More steps did not help (loss 0.061 at 2500,
 0.047 at 6000); v3's narrow episodes rendered the same way pick 17 / 20 at v3's placement where v4's wide ones pick
@@ -219,6 +221,26 @@ The rows above v4fix were rendered with the table drawn over the things' lower p
 the picks rose (27 of 40 against 21 of 40) and the pushes fell (31 of 40 against 36 of 40); with 20 episodes a cell
 these moves are within what repeated runs give.
 
+Neither more of the same kind of data helped: v3's narrow episodes mixed in (v5) and 296 more wide picks (v6, the
+wide picks counted on 40 episodes) both picked less often than v4fix. 22 of v6's 25 missed picks never lifted the
+thermos. The scripted demonstrations themselves were the next suspect (the next finding).
+
+- **Robotic, abrupt demonstrations and a fingertip grasp:** each phase of a scripted pick eased in and out on its own,
+  so the hand stopped at every phase's end (13-16 stops in a pick), and the inverse kinematics flung the arm between
+  the relaxed pose and the first grip pose: reference joint speeds of 9-12 rad/s, 6-7 rad/s measured. The grip point
+  was 10 cm along the palm, past its end (8.7 cm): the fingertips met the thermos first and dragged it into the hand
+  (2.6 cm median shove, 3.9 cm at the 90th percentile) and it slipped out on the way to the basket in 62 of 370 picks
+  (b5). Now (`plan.py`) the arm goes from its relaxed pose to above the grip and back in joint space, one cubic each,
+  straight or with the elbow bent further as it leaves and arrives (the hand comes up near the body first), else
+  through a raised posture with the waist held, keeping the open hand 4 cm clear of the table and the basket; each of
+  these runs, with the descent or the retreat, is one minimum-jerk motion under 3 rad/s; closed-loop corrections fade
+  in instead of stepping the targets and leave these joint-space runs alone; and the hand comes down beside the
+  thermos, its axis 6.2 cm along the palm, and moves the palm onto it as the fingers close. Over 274 picks (v8's
+  batch c): reference peaks of 4 rad/s instead of 12 and an RMS jerk of 110 rad/s³ instead of 2700 (measured, with
+  SONIC's own tracking: peaks 3.3 rad/s instead of 6.9); the median shove 1.7 cm (2.6 cm at the 90th percentile); 255
+  of 274 planned picks put the thermos in the basket (93%, against 70%; none slipped out); a pick takes 13 s (12.7 s
+  before). Most reaches still swing the elbow out and roll the wrist on the way and back (the raised-posture route).
+  v8 is trained on these.
 - **The table drawn over the things:** the renderer puts the room and the things together by depth, and the room's
   expected depth over the table is pulled towards the camera by the table's wide Gaussians and the haze above it.
   From the OAK's upright head the view grazes the table and the pull exceeds 10 cm, more than the 5 cm allowed: the
