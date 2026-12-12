@@ -410,6 +410,9 @@ def main() -> None:
         pelvis_T[:3, :3] = data.xmat[pelvis].reshape(3, 3)
         pelvis_T[:3, 3] = data.xpos[pelvis]
         objs_pelvis = {n: np.linalg.inv(pelvis_T) @ placed[n] for n in placed}
+        T_top = np.eye(4)  # the table's top, for the plan's clearance of the reach and the way home
+        T_top[:2, 3], T_top[2, 3] = cfg["table"]["center_xy_m"], cfg["table"]["top_m"]
+        objs_pelvis["table"] = np.linalg.inv(pelvis_T) @ robot_from_room @ T_top
         if os.environ.get("VLA_DEBUG"):
             R = data.xmat[pelvis].reshape(3, 3)
             print("settled: yaw", round(math.degrees(math.atan2(data.xmat[pelvis][3], data.xmat[pelvis][0])), 1), "pelvis", np.round(data.xpos[pelvis], 3), "tilt deg", round(math.degrees(math.acos(min(1.0, R[2, 2]))), 1),
