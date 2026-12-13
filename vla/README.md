@@ -212,6 +212,7 @@ the camera, look and physics randomized as in training. "Wide": the objects and 
 | v4fix's and v3's episodes together (v5) | 2500 | 4 / 20 | 16 / 20 | 9 / 20 | 14 / 20 |
 | v4fix's and 296 more wide picks: 546 picks, 202 pushes (v6) | 2500 | 15 / 40 | 15 / 20 | 9 / 20 | 13 / 20 |
 | v6's episodes, the table top redrawn (v7, 3def88e) | 2500 | 22 / 40 | 17 / 20 | 13 / 20 | 14 / 20 |
+| 393 picks, 298 pushes of the reworked demonstrations below, rendered as v7 (v8, 84c9209) | 2500 | 32 / 40 | 11 / 20 | 17 / 20 | 20 / 20 |
 
 No falls. The missed picks knock the thermos 5-10 cm and never lift it. More steps did not help (loss 0.061 at 2500,
 0.047 at 6000); v3's narrow episodes rendered the same way pick 17 / 20 at v3's placement where v4's wide ones pick
@@ -226,6 +227,13 @@ The table top redrawn (the grey-stain finding below) raised v6's picks from 15 t
 same kind of data helped: v3's narrow episodes mixed in (v5) and 296 more wide picks (v6, the
 wide picks counted on 40 episodes) both picked less often than v4fix. 22 of v6's 25 missed picks never lifted the
 thermos. The scripted demonstrations themselves were the next suspect (the next finding).
+
+v8, trained on the reworked demonstrations (fewer picks than v7: 393 against 546), picks 32 of 40 wide and 17 of 20
+narrow (v7: 22 and 13). The picks that never lift the thermos fell from 16 to 6 of 40 (wide) and from 7 to 1 of 20
+(narrow): the grasp is what improved. The pushes went the other way on the wide draws (11 of 20 against 17 on the same
+scenes) and up on the narrow ones (20 of 20 against 14): 31 of 40 for both over the two. Every missed wide push moved
+the basket 3-5 cm left where 6 are needed. The push demonstrations do not explain it: their stances spread as v7's
+(pelvis 0.34-0.38 m from the edge, 10th-90th percentile) and they move the basket 10 cm (median) against v7's 9.5.
 
 - **Robotic, abrupt demonstrations and a fingertip grasp:** each phase of a scripted pick eased in and out on its own,
   so the hand stopped at every phase's end (13-16 stops in a pick), and the inverse kinematics flung the arm between
