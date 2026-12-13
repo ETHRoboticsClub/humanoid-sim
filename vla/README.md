@@ -231,9 +231,13 @@ thermos. The scripted demonstrations themselves were the next suspect (the next 
 v8, trained on the reworked demonstrations (fewer picks than v7: 393 against 546), picks 32 of 40 wide and 17 of 20
 narrow (v7: 22 and 13). The picks that never lift the thermos fell from 16 to 6 of 40 (wide) and from 7 to 1 of 20
 (narrow): the grasp is what improved. The pushes went the other way on the wide draws (11 of 20 against 17 on the same
-scenes) and up on the narrow ones (20 of 20 against 14): 31 of 40 for both over the two. Every missed wide push moved
-the basket 3-5 cm left where 6 are needed. The push demonstrations do not explain it: their stances spread as v7's
-(pelvis 0.34-0.38 m from the edge, 10th-90th percentile) and they move the basket 10 cm (median) against v7's 9.5.
+scenes) and up on the narrow ones (20 of 20 against 14). On 40 more wide scenes (seeds 9020+) v8 pushed 27 and v7 29
+(10 scenes only v8 managed, 12 only v7): 38 of 60 against 46 of 60 wide, 58 of 80 against 60 of 80 over everything,
+within what repeated runs give. The misses differ: every one of v8's 22 missed wide pushes moved the basket 3-5 cm left
+where 6 are needed, while 10 of v7's 14 shoved it more than 8 cm forward or back. The push demonstrations do not explain
+the short pushes: their stances spread as v7's (pelvis 0.34-0.38 m from the edge, 10th-90th percentile) and they move
+the basket 10 cm (median) against v7's 9.5; the policy pushes more gently than they do. v9 pushes with 19-25 cm of palm
+travel instead of 15-21 (ab7ed65; a 21-episode pilot moved the basket 10-15 cm, 12 median).
 
 - **Robotic, abrupt demonstrations and a fingertip grasp:** each phase of a scripted pick eased in and out on its own,
   so the hand stopped at every phase's end (13-16 stops in a pick), and the inverse kinematics flung the arm between
