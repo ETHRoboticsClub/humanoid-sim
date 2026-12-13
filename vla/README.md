@@ -213,6 +213,7 @@ the camera, look and physics randomized as in training. "Wide": the objects and 
 | v4fix's and 296 more wide picks: 546 picks, 202 pushes (v6) | 2500 | 15 / 40 | 15 / 20 | 9 / 20 | 13 / 20 |
 | v6's episodes, the table top redrawn (v7, 3def88e) | 2500 | 22 / 40 | 17 / 20 | 13 / 20 | 14 / 20 |
 | 393 picks, 298 pushes of the reworked demonstrations below, rendered as v7 (v8, 84c9209) | 2500 | 32 / 40 | 11 / 20 | 17 / 20 | 20 / 20 |
+| v8's picks, the pushes regenerated with 19-25 cm of palm travel (v9, ab7ed65) | 2500 | 36 / 40 | 19 / 20 | 19 / 20 | 20 / 20 |
 
 No falls. The missed picks knock the thermos 5-10 cm and never lift it. More steps did not help (loss 0.061 at 2500,
 0.047 at 6000); v3's narrow episodes rendered the same way pick 17 / 20 at v3's placement where v4's wide ones pick
@@ -238,6 +239,11 @@ where 6 are needed, while 10 of v7's 14 shoved it more than 8 cm forward or back
 the short pushes: their stances spread as v7's (pelvis 0.34-0.38 m from the edge, 10th-90th percentile) and they move
 the basket 10 cm (median) against v7's 9.5; the policy pushes more gently than they do. v9 pushes with 19-25 cm of palm
 travel instead of 15-21 (ab7ed65; a 21-episode pilot moved the basket 10-15 cm, 12 median).
+
+v9 (v8's picks as they were, the pushes regenerated so) pushes 19 of 20 and 37 of 40 on the wide scenes: 56 of 60
+against v8's 38 and v7's 46, and 20 of 20 narrow. Of its 4 missed wide pushes 3 fell short and 1 shoved the basket
+forward. Its picks, from the same pick data as v8, came out 36 of 40 wide and 19 of 20 narrow (v8: 32, 17), within
+what repeated trainings give; the 4 missed wide picks never lifted the thermos. No falls.
 
 - **Robotic, abrupt demonstrations and a fingertip grasp:** each phase of a scripted pick eased in and out on its own,
   so the hand stopped at every phase's end (13-16 stops in a pick), and the inverse kinematics flung the arm between
