@@ -601,9 +601,10 @@ def plan_push_basket(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
                 pitch_rad=rng.uniform(0.0, 0.15), height_m=0.0, approach_m=0.12)
     R = grip_rotation(grip)
     gap = 0.05
-    # the palm's travel past the wall: the basket goes about 4 cm less (the 12-11 data: 9-14 cm moved it 6-11 cm, and
-    # the policy trained on it fell short of 6 cm in 15 of 20 runs)
-    push = rng.uniform(0.15, 0.21)
+    # the palm's travel past the wall: the basket goes about 4-5 cm less (the 12-11 data: 9-14 cm moved it 6-11 cm, and
+    # the policy trained on it fell short of 6 cm in 15 of 20 runs; v8's 15-21 cm moved it 8-12 cm, and v8's policy
+    # still fell short of 6 cm in all 22 of its missed wide pushes, gentler than the demonstrations)
+    push = rng.uniform(0.19, 0.25)
     start = wall - n_in * gap
     end = wall + n_in * push
 
