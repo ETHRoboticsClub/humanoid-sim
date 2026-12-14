@@ -12,3 +12,4 @@ runs/
 .env
 .DS_Store
 MUJOCO_LOG.TXT
+.work/

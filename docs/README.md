@@ -32,3 +32,4 @@ Start with [overview.md](overview.md) for how the parts fit together, then pick 
 | [visualization.md](visualization.md) | Rerun recordings of replays, live sessions and training scenes, with screenshots |
 | [testing-and-gpu.md](testing-and-gpu.md) | Test markers, CI, the Docker image, SkyPilot GPU tasks |
 | [benchmarks.md](benchmarks.md) | Measured speed of the runtime and of training, and how to measure it |
+| [cluster/README.md](cluster/README.md) | Controls' full simulation stack on a cloud GPU (`sky/cluster`, run with `CONTROLS_DIR`): teleop, policies, the WebUI |

@@ -1,0 +1,22 @@
+name: g1-teleop
+workdir: sky/cluster
+
+resources:
+  cloud: aws
+  # Frankfurt matches the club Sky endpoint; ~$2.80/h on-demand for one L40S.
+  region: eu-central-1
+  instance_type: g6e.2xlarge
+  accelerators: L40S:1
+  use_spot: false
+  disk_size: 250
+  # A bounded interactive session, even while a server or SSH tunnel is running.
+  autostop:
+    idle_minutes: 360
+    wait_for: none
+
+setup: |
+  bash bootstrap.sh
+
+run: |
+  nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+  echo 'GPU instance prepared. Deploy the pinned source snapshot before starting teleoperation.'
