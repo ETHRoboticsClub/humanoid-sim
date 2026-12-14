@@ -132,7 +132,12 @@ def test_the_home_pose_lies_inside_the_travel(robot):
         assert lo <= q <= hi, name
 
 
-@pytest.mark.parametrize("robot", ROBOTS)
+# The new-legs draft: its knees' travel ends at the straight knee of the zero pose (the new CAD range), so the
+# straight-legged start pose sits on the knee stop. It trains from its own bent stance and is not served by the runtime.
+NOT_SERVED = ("ethrc_v1_newlegs",)
+
+
+@pytest.mark.parametrize("robot", [r for r in ROBOTS if r not in NOT_SERVED])
 def test_the_runtime_start_pose_lies_inside_every_drive_window(robot):
     """Controls arms a drive only inside its window: the joint's position_limit (standing-relative) for a 1:1 drive,
     the device-frame position_limit for an ankle crank."""

@@ -1,0 +1,17 @@
+# Plant modeling choices for the V1 with the new legs (humanoid-urdf ethrc_v1_newlegs: new shank carrying HEJ70 ankle crank
+# drives, new ankle linkage with the roll axis 17.5 mm below the pitch axis, new foot). A draft model: nothing of the new legs is
+# measured. Everything not named here is the V1's (extends: profiles/ethrc_v1.yaml), including the hips' and knees' give, which
+# belongs to their HEJ90 drives and not to the legs' structure.
+schema: humanoid-sim-profile/v1
+robot: ethrc_v1_newlegs
+extends: ethrc_v1
+
+model:
+  # The V1's list with the ankle universal joints' bodies of the new delivery (foot against shank on each side; both are inside
+  # self_collision_hops anyway, listed so per_mesh hulls stay filtered too).
+  contact_excludes:
+    - [base_link, hej90_hip_abduction_1]
+    - [Ben_foot_1, Configuration_1_1_2]
+    - [Ben_foot_2, Configuration_1_1]
+    - [hej90_hip_abduction_1, hej90_leg_abduction_l_1]
+    - [hej90_hip_abduction_1, hej90_leg_abduction_r_1]

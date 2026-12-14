@@ -136,7 +136,7 @@ def g1_cameras_d435() -> Rig:
     ))
 
 
-RIGS = {"ethrc_v1": ethrc_v1, "g1_29dof_rev_1_0": g1, "g1_29dof_with_hand_rev_1_0": g1}
+RIGS = {"ethrc_v1": ethrc_v1, "ethrc_v1_newlegs": ethrc_v1, "g1_29dof_rev_1_0": g1, "g1_29dof_with_hand_rev_1_0": g1}
 EXTRAS = {"g1-cameras": g1_cameras, "g1-cameras-d435": g1_cameras_d435}
 
 
