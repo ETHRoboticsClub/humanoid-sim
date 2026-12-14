@@ -31,21 +31,34 @@ ASSET_SCHEMA = "humanoid-sim-asset/v1"
 
 def load_profile(robot: str, root: Path | None = None, *, physics_overrides: dict | None = None) -> dict:
     """The robot's profile: ``profiles/defaults.yaml`` with ``profiles/<robot>.yaml`` merged over it (mappings merge
-    key by key, anything else is replaced). A robot without a profile file runs on the defaults.
+    key by key, anything else is replaced). A robot without a profile file runs on the defaults. A profile that names
+    another robot's profile in ``extends`` is merged over that one (itself resolved the same way), not over the
+    defaults alone: a variant of a robot states only what differs.
     Explicit ``physics_overrides`` merge last, without changing files or the caller's mapping.
     Pass the same overrides to model construction, simulation and the training plant."""
     root = root or Path(__file__).resolve().parents[3] / "profiles"
-    profile = yaml.safe_load((root / "defaults.yaml").read_text())
-    path = root / f"{robot}.yaml"
-    if path.is_file():
-        own = yaml.safe_load(path.read_text())
-        if own.get("robot") != robot:
-            raise ValueError(f"profile robot {own.get('robot')!r} != {robot!r}")
-        profile = _merged(profile, own)
+    profile = _profile_file(robot, root, ())
     profile["robot"] = robot
     if physics_overrides is not None:
         profile["physics"] = _merged(profile["physics"], copy.deepcopy(physics_overrides))
     return profile
+
+
+def _profile_file(robot: str, root: Path, seen: tuple[str, ...]) -> dict:
+    if robot in seen:
+        raise ValueError(f"profile extends itself: {' -> '.join((*seen, robot))}")
+    path = root / f"{robot}.yaml"
+    if not path.is_file():
+        if seen:
+            raise ValueError(f"profile {seen[-1]!r} extends {robot!r}, which has no profile")
+        return yaml.safe_load((root / "defaults.yaml").read_text())
+    own = yaml.safe_load(path.read_text())
+    if own.get("robot") != robot:
+        raise ValueError(f"profile robot {own.get('robot')!r} != {robot!r}")
+    base = own.pop("extends", None)
+    profile = (_profile_file(base, root, (*seen, robot)) if base else
+               yaml.safe_load((root / "defaults.yaml").read_text()))
+    return _merged(profile, own)
 
 
 def _merged(base: dict, over: dict) -> dict:
