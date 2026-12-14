@@ -173,15 +173,19 @@ class Scene:
             near=torch.cdist(Q[k],Fw[:,:2]).min(1).values
             shade[k]=shade[k]*(1-.5*torch.exp(-(near/.016)**2)*math.exp(-max(zf,0.)/.035))
         return shade
-    def table_depth(s,T_wc,K,W,H):
-        """The camera depth at which each pixel's ray meets the table's top (inf where it misses the table)."""
-        v,u=torch.meshgrid(torch.arange(H,device=D,dtype=torch.float32)+.5,torch.arange(W,device=D,dtype=torch.float32)+.5,indexing='ij')
-        d=torch.stack([(u-K[0,2])/K[0,0],(v-K[1,2])/K[1,1],torch.ones_like(u)],-1)@T_wc[:3,:3].T; e=T_wc[:3,3]
-        z=(TOP-e[2])/torch.where(d[...,2].abs()>1e-6,d[...,2],torch.full_like(u,-1e-6)); p=e[:2]+z[...,None]*d[...,:2]
+    def table_depth(s,T_wc,K,W,H,rays=None):
+        """The camera depth at which each pixel's ray meets the table's top (inf where it misses the table); rays [H,W,3]
+        (camera frame, z = 1) for a camera other than a pinhole."""
+        if rays is None:
+            v,u=torch.meshgrid(torch.arange(H,device=D,dtype=torch.float32)+.5,torch.arange(W,device=D,dtype=torch.float32)+.5,indexing='ij')
+            rays=torch.stack([(u-K[0,2])/K[0,0],(v-K[1,2])/K[1,1],torch.ones_like(u)],-1)
+        d=rays@T_wc[:3,:3].T; e=T_wc[:3,3]
+        z=(TOP-e[2])/torch.where(d[...,2].abs()>1e-6,d[...,2],torch.full_like(d[...,2],-1e-6)); p=e[:2]+z[...,None]*d[...,:2]
         hit=(z>0)&(p[...,0].abs()<.40)&(p[...,1].abs()<.695)
         return torch.where(hit,z,torch.full_like(z,float('inf')))
-    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True):
-        """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood).
+    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True,cam='pinhole',rays=None):
+        """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood). cam: gsplat's camera model
+        ('pinhole' or 'fisheye', equidistant), rays: its pixels' rays for the table's hit test (table_depth).
         layered: the room and the things (with extra, the robot) are rasterized apart and put together by depth, so that
         the table's big flat Gaussians, sorted by their centres, cannot veil the foot of a thing standing on them; the
         table also gets the things' contact shadows."""
@@ -197,7 +201,7 @@ class Scene:
         bgt=torch.tensor(bg,device=D,dtype=torch.float32); vm=torch.linalg.inv(T_wc)[None]
         if not layered:
             if extra is not None: P,q,S,o,rgb=[torch.cat([a,b]) for a,b in zip((P,q,S,o,rgb),extra)]
-            out,a,_=rasterization(P,q,S,o,rgb,vm,K[None],W,H,render_mode=mode,near_plane=.05,packed=True,backgrounds=None)
+            out,a,_=rasterization(P,q,S,o,rgb,vm,K[None],W,H,render_mode=mode,near_plane=.05,packed=cam=='pinhole',backgrounds=None,camera_model=cam)
             im=out[0,...,:3]+(1-a[0])*bgt; return im.clamp(0,1),(out[0,...,3] if out.shape[-1]>3 else None),a[0,...,0]
         if R is not None:
             rgb=rgb.clone(); rgb[s.tbl]=rgb[s.tbl]*s.shadow(R,t,hide)[:,None]
@@ -207,13 +211,13 @@ class Scene:
             Pl,ql,Sl,ol,cl=P[sel],q[sel],S[sel],o[sel],rgb[sel]
             if ex is not None: Pl,ql,Sl,ol,cl=[torch.cat([a,b]) for a,b in zip((Pl,ql,Sl,ol,cl),ex)]
             if len(Pl)==0: layers.append((torch.zeros(H,W,3,device=D),torch.full((H,W),1e9,device=D),torch.zeros(H,W,device=D))); continue
-            out,a,_=rasterization(Pl,ql,Sl,ol,cl,vm,K[None],W,H,render_mode='RGB+ED',near_plane=.05,packed=True,backgrounds=None)
+            out,a,_=rasterization(Pl,ql,Sl,ol,cl,vm,K[None],W,H,render_mode='RGB+ED',near_plane=.05,packed=cam=='pinhole',backgrounds=None,camera_model=cam)
             layers.append((out[0,...,:3],out[0,...,3],a[0,...,0]))
         (cA,dA,aA),(cB,dB,aB),(cT,dTl,aT)=layers
         # the table's top is rasterized on its own and covers the room wherever the ray meets it: the room's big
         # Gaussians under and beside the top, sorted by their centres, are drawn over it from the robot's grazing view
         # (grey veils), and nothing of the room stands on the table
-        dT=s.table_depth(T_wc,K,W,H); hit=torch.isfinite(dT)&(aT>.5)
+        dT=s.table_depth(T_wc,K,W,H,rays); hit=torch.isfinite(dT)&(aT>.5)
         cA=torch.where(hit[...,None],cT,cA); dA=torch.where(hit,dTl,dA); aA=torch.where(hit,aT,aA)
         # a thing counts as in front up to 5 cm behind the room's expected depth: that depth is pulled towards the camera
         # by the table's wide Gaussians (centred nearer than where the ray meets the table) and the haze over it, and

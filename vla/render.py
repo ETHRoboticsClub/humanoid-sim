@@ -2,6 +2,9 @@
 physics put them (the others taken out, the table under them filled: splat_scene.py), the G1 drawn as small flat Gaussians
 on its visual meshes (robot_points.py) posed from the recorded bodies, seen through the lab G1's OAK-D W in the crown
 mount SLAM uses (its colour imager, factory calibration, 640 x 400; camera.py) with the head on its measured seat.
+The lens sees 127 deg across: the splat is drawn as an equidistant fisheye (gsplat's fisheye camera) and remapped to the
+lens. One pinhole render that wide (77 deg to its corners) stretched the Gaussians near its edges into see-through arcs
+and a milky veil, like sun on the lens.
 
 v1-v3 used the ZED Mini that the head carried before (equidistant fisheye, 640 x 360) with the head pitched 20 deg down.
 
@@ -44,7 +47,7 @@ DIST = np.array([2.8050684928894043, 0.7706795334815979, -0.000120536, -2.0345e-
                  3.1599576473236084, 1.589902639389038, 0.10351193696260452])  # k1 k2 p1 p2 k3 k4 k5 k6
 W, H = 640, 400
 UP = 2  # rendered at twice its size and area-averaged down, as the camera resizes its 1280 x 800 frames
-FP = 350.0  # the pinhole render's focal length (px): finer than the lens' centre, with its corners (77 deg) in a 4 MP render
+FE = 300.0  # the equidistant render's focal length (px per radian at the lens' size): finer than the lens' 283 at its centre
 OW, OH = 960, 540  # the observer's videos
 OPTICAL = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])  # optical axes in the camera frame's
 
@@ -70,9 +73,10 @@ def distort(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def lens_maps(up: int = UP):
-    """For each pixel of the lens' image at up times its size, where it is in a pinhole render of focal FP, that render's
-    size and its camera matrix: (mx, my, cw, ch, K). The lens is inverted by Newton steps on the radius, then fixed-point steps
-    for its (tiny) tangential terms."""
+    """For each pixel of the lens' image at up times its size, where it is in an equidistant fisheye render (r = f theta,
+    f = FE up), that render's size, its camera matrix and its pixels' rays (camera frame, z = 1, for the table's hit test):
+    (mx, my, ew, eh, K, rays). The lens is inverted by Newton steps on the radius, then fixed-point steps for its (tiny)
+    tangential terms."""
     u, v = np.meshgrid((np.arange(W * up) + 0.5) / up - 0.5, (np.arange(H * up) + 0.5) / up - 0.5)
     xd, yd = (u - CX) / FX, (v - CY) / FY
     x, y = xd.copy(), yd.copy()
@@ -87,9 +91,15 @@ def lens_maps(up: int = UP):
             r = np.maximum(r - g / (((r + h) * _kr_r(r + h) - r * _kr_r(r)) / h), 0.0)
         s = np.where(rd > 1e-12, r / np.maximum(rd, 1e-12), 1.0)
         x, y = ex * s, ey * s
-    (cw, cx), (ch, cy) = ((int(math.ceil((c.max() - c.min()) * FP)) + 8, 4.0 - c.min() * FP) for c in (x, y))
-    K = np.array([[FP, 0, cx], [0, FP, cy], [0, 0, 1.0]])
-    return (x * FP + cx).astype(np.float32), (y * FP + cy).astype(np.float32), cw, ch, K
+    f = FE * up
+    th, ph = np.arctan(np.hypot(x, y)), np.arctan2(y, x)
+    ex, ey = f * th * np.cos(ph), f * th * np.sin(ph)
+    (ew, cx), (eh, cy) = ((int(math.ceil(c.max() - c.min())) + 8, 4.0 - c.min()) for c in (ex, ey))
+    K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
+    v, u = np.meshgrid(np.arange(eh) + 0.5, np.arange(ew) + 0.5, indexing="ij")
+    rt, rp = np.minimum(np.hypot(u - cx, v - cy) / f, math.radians(88.0)), np.arctan2(v - cy, u - cx)
+    rays = np.stack([np.tan(rt) * np.cos(rp), np.tan(rt) * np.sin(rp), np.ones_like(rt)], -1).astype(np.float32)
+    return (ex + cx).astype(np.float32), (ey + cy).astype(np.float32), ew, eh, K, rays
 
 
 def _kr_r(r: np.ndarray) -> np.ndarray:
@@ -175,8 +185,9 @@ class ZedView:
         self.urdf = assets / "g1.urdf"
         self.scene = ss.Scene()
         self.robot = Robot(assets / "robot_points.npz")
-        self.mx, self.my, self.cw, self.ch, K = lens_maps()
+        self.mx, self.my, self.ew, self.eh, K, rays = lens_maps()
         self.Kc = torch.tensor(K, device=D, dtype=torch.float32)
+        self.rays = torch.tensor(rays, device=D)
         self.Ko = ss.cam(UP * OW, UP * OH, 62)  # the observer too is rendered at twice its size and area-averaged
         self.color = camera_color.load(assets)  # the robot camera's colours from the phone's, if calibrated
         self._sel = {}
@@ -222,8 +233,8 @@ class ZedView:
         Twc[:3, :3] = Tc[:3, :3] @ OPTICAL
         Twc[:3, 3] = Tc[:3, 3]
         extra = self.robot.gaussians(Rb[sel], tb[sel], rfr, robot_look, Twc[:3, 3])
-        im, _, _ = self.scene.render(torch.tensor(Twc, device=D, dtype=torch.float32), self.Kc, self.cw, self.ch, R, t,
-                                     hide=hide, extra=extra, mode="RGB")
+        im, _, _ = self.scene.render(torch.tensor(Twc, device=D, dtype=torch.float32), self.Kc, self.ew, self.eh, R, t,
+                                     hide=hide, extra=extra, mode="RGB", cam="fisheye", rays=self.rays)
         im = self.cv2.remap(im.cpu().numpy(), self.mx, self.my, self.cv2.INTER_LINEAR,
                             borderMode=self.cv2.BORDER_CONSTANT)
         im = self.cv2.resize(im, (W, H), interpolation=self.cv2.INTER_AREA)
@@ -253,8 +264,9 @@ def main() -> None:
     urdf = a.assets / "g1.urdf"
     scene = ss.Scene()
     robot = Robot(a.assets / "robot_points.npz")
-    mx, my, cw, ch, K = lens_maps()
+    mx, my, ew, eh, K, rays = lens_maps()
     Kc = torch.tensor(K, device=D, dtype=torch.float32)
+    rays = torch.tensor(rays, device=D)
     color = camera_color.load(a.assets)
     print("robot camera colours:", "camera_color.json" if color is not None else "the phone's (no camera_color.json)", flush=True)
     eps = sorted(e for d in a.dirs for e in d.rglob("ep_*.json") if not e.name.endswith("_render.json"))
@@ -340,8 +352,8 @@ def main() -> None:
             if "thermos" in vis:  # the thermos' sheen follows it and the camera (cheap: its own Gaussians only)
                 rgb = rgb_static.clone()
                 rgb[scene.own == OWNER["thermos"]] = scene.thing_rgb(OWNER["thermos"], R, t, eye)
-            im, _, _ = scene.render(torch.tensor(Twc, device=D, dtype=torch.float32), Kc, cw, ch, R, t, hide=hide,
-                                    rgb=rgb, extra=extra, mode="RGB")
+            im, _, _ = scene.render(torch.tensor(Twc, device=D, dtype=torch.float32), Kc, ew, eh, R, t, hide=hide,
+                                    rgb=rgb, extra=extra, mode="RGB", cam="fisheye", rays=rays)
             im = im.cpu().numpy()
             im = cv2.remap(im, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
             im = cv2.resize(im, (W, H), interpolation=cv2.INTER_AREA)
