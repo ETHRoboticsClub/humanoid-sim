@@ -16,6 +16,10 @@ Crank angles are relative to the linkage neutral. With ``native_angles`` the hin
 delivered USD joints, and a crank's angle is its device angle, ``crank_sign * (shaft angle - crank_zero)``
 (humanoid-urdf ``actuators.yaml`` ``drives.<crank>.shaft_sign`` and ``shaft_zero_rad``).
 
+The roll axis may pass the pitch axis at a distance instead of crossing it (``roll_offset_m`` in the geometry, along
+the universal joint's z at the neutral; humanoid-urdf ``ankle_model`` schema v6): roll then turns the foot about that
+offset axis. Without the key the axes cross, as before.
+
 It is golden-tested against humanoid-urdf ``ankle_model``.
 """
 
@@ -82,6 +86,9 @@ class AnkleTransmission:
             if not np.allclose(geometry[name], axis):
                 raise ValueError(f"ankle transmission requires {name}={axis}")
         self.cranks_geom = (crank_geometry(geometry["upper"]), crank_geometry(geometry["lower"]))
+        self.roll_offset = float(geometry.get("roll_offset_m", 0.0))
+        if not np.isfinite(self.roll_offset):
+            raise ValueError("invalid ankle roll_offset_m")
         sign = np.asarray(kinematic_sign, dtype=np.float64)
         if sign.shape != (2,) or not np.isin(sign, (-1, 1)).all():
             raise ValueError("invalid semantic_to_kinematic_sign")
@@ -126,8 +133,9 @@ class AnkleTransmission:
         """Rod foot balls for kinematic angles ``qk`` [..., 2] → ``P_f``, ``P_r`` [..., 2, 3]."""
         p, r = qk[..., 0:1], qk[..., 1:2]
         cp, sp, cr, sr = torch.cos(p), torch.sin(p), torch.cos(r), torch.sin(r)
-        x, y, z = self._p0[:, 0], self._p0[:, 1], self._p0[:, 2]
-        yr, zr = cr * y - sr * z, sr * y + cr * z
+        h = self.roll_offset  # roll turns about the axis through (y, z) = (0, h)
+        x, y, z = self._p0[:, 0], self._p0[:, 1], self._p0[:, 2] - h
+        yr, zr = cr * y - sr * z, sr * y + cr * z + h
         p_r = torch.stack([x.expand_as(yr), yr, zr], dim=-1)
         p_f = torch.stack([cp * x + sp * zr, yr, -sp * x + cp * zr], dim=-1)
         return p_f, p_r, cp, sp
@@ -164,10 +172,10 @@ class AnkleTransmission:
         e = tip - p_f
         tangent = self._r.unsqueeze(-1) * (-s * self._u + c * self._v)
         f_theta = 2 * (e * tangent).sum(-1)
-        # d P_f / d pitch = a_p × P_f with a_p = +Y; d P_f / d roll = R_p (a_r × P_r) with a_r = +X.
+        # d P_f / d pitch = a_p × P_f with a_p = +Y through the origin; d P_f / d roll = R_p (a_r × (P_r - h e_z)) with
+        # a_r = +X through (0, 0, h).
         dp = torch.stack([p_f[..., 2], torch.zeros_like(p_f[..., 0]), -p_f[..., 0]], dim=-1)
-        cp, sp = cp.unsqueeze(-1).squeeze(-1), sp
-        dr = torch.stack([sp * p_r[..., 1], -p_r[..., 2], cp * p_r[..., 1]], dim=-1)
+        dr = torch.stack([sp * p_r[..., 1], -(p_r[..., 2] - self.roll_offset), cp * p_r[..., 1]], dim=-1)
         f_q = torch.stack([-2 * (e * dp).sum(-1), -2 * (e * dr).sum(-1)], dim=-1)
         return -f_q / f_theta.unsqueeze(-1) * self.sign * self._crank_sign.unsqueeze(-1)
 
