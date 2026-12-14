@@ -6,7 +6,7 @@ The V1 hangs by its fixed base, under gravity, on the asset with the crank sprin
 crank shaft moves its armature alone at high frequency), every drive holding the pose it starts in. Fixture values
 (not the description's): the cranks at 160 and 4.2 N m (s)/rad (humanoid-learning's walk), every other drive at its
 baseline; per env one corner of crank shaft armature x D scale x P scale, the scales on every drive; the crank springs
-at 600 N m/rad and 0.3 N m s/rad.
+at 150 N m/rad and 0.3 N m s/rad (a stiff spring ties the foot's inertia to the shaft and hides the ringing).
 """
 import itertools
 
@@ -21,7 +21,7 @@ CRANK_GAINS = (160.0, 4.2)
 ARMATURES = (0.0015, 0.002, 0.0027, 0.0056)  # kg m^2: the lightest PACE crank row up to a heavy shaft
 D_SCALES = (0.9, 0.94, 1.0, 1.06, 1.2)  # the walk draws 0.94 to 1.06 on the cranks
 P_SCALES = (0.93, 1.03)  # the walk's draw
-SPRING = {"stiffness_nm_per_rad": 600.0, "damping_nm_s_per_rad": 0.3}
+SPRING = {"stiffness_nm_per_rad": 150.0, "damping_nm_s_per_rad": 0.3}  # about the walk plant's order (275); at 600 nothing rings
 STEPS = 200  # 1 s
 RINGING_NM = 5.0  # peak to peak of a demanded torque at rest over the last half second
 
