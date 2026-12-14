@@ -9,6 +9,23 @@ One physics step ``[t0, t0 + period)``:
 4. joint torque → position target for the constant solver PD (target shaping);
 5. after the solver step: drive-frame feedback (position, velocity, applied and demanded torque).
 
+Solver gains (:attr:`PlantCfg.solver_gains`): the solver's PD runs at constant per-episode gains ``k0, d0``, written
+at reset only. ``"baseline"`` (the default) keeps them at the description's ``baseline_position_gains`` for every env,
+and target shaping realizes the drive's own gains on top of them, the part beyond ``k0, d0`` explicitly, held over the
+step. ``"demand"`` sets each env's ``k0, d0`` at every reset to the gains of the demand the reset puts in force (times
+the drive's realized ``p_scale``/``d_scale``), so the solver integrates the drive's linear PD itself (implicitly on
+Kamino) and target shaping is left with what the solver PD cannot be: the torque-speed envelope and caps, arrival
+blending, the external and friction-relief torques, and any gains a later demand changes to. A drive the reset demand
+disables, or gives no positive stiffness and damping, keeps its baseline. :attr:`PlantCore.solver_gains_changed` tells
+the front end to write ``k0, d0`` to the solver.
+
+Target lead (:attr:`PlantCfg.target_lead`): an implicit solver PD (Kamino's row; MJWarp's ``implicitfast`` damping)
+evaluates its P term at the step's end, ``k0 (target − q − dt q̇⁺)``, which for an overdamped drive is the extra damping
+``k0·dt`` (at 160 N m/rad and 5 ms, 0.8 N m s/rad on the cranks' 4.2): the joint lags its demand more than the drive
+does. With the lead every shaped target moves ahead by ``dt q̇`` (the step-start velocity), so the P term is the
+step-start one, as the drive's own fast loop has it, and only ``−k0 dt (q̇⁺ − q̇)`` stays implicit. Meant for
+``"demand"`` gains on an implicit solver; on MJWarp's ``rk4`` it is velocity feedback the explicit step must carry.
+
 The physics backend owns stepping; this class owns no solver state. Step 1 of a step converts the state step 5
 of the previous step converted, so :meth:`PlantCore.feedback` keeps the drive-frame state and
 :meth:`PlantCore.pre_physics` takes it (``state``) instead of running the transmission again. Times may be 0-d
@@ -40,6 +57,8 @@ from humanoid_sim.transmissions.drive_map import DriveJointMap, NativeDriveJoint
 # Speed below which the solver's static friction takes over from the relief (tanh scale). Modeled: the drives'
 # breakaway speed is not measured.
 SLIDING_VELOCITY_RAD_S = 0.02
+# What the solver PD's per-episode gains follow (PlantCfg.solver_gains).
+SOLVER_GAINS = ("baseline", "demand")
 
 
 @dataclass
@@ -49,6 +68,8 @@ class PlantCfg:
     queue_capacity: int = 4
     output_current_limit: bool = False  # clip applied torque at the output current limit (profile devices.current)
     winding_i2t: bool = False  # limit applied torque to nominal while the winding is hot (profile devices.current)
+    solver_gains: str = "baseline"  # the solver PD's per-episode gains: "baseline" or "demand" (module docstring)
+    target_lead: bool = False  # move shaped targets ahead by one period of the joint's velocity (module docstring)
     device: str = "cpu"
     dtype: torch.dtype = torch.float32
 
@@ -58,6 +79,8 @@ class PlantCore:
                  solver_joint_names: list[str] | None = None):
         self.cfg = cfg = cfg or PlantCfg()
         check_period("physics_period_ns", cfg.physics_period_ns)
+        if cfg.solver_gains not in SOLVER_GAINS:
+            raise ValueError(f"solver_gains {cfg.solver_gains!r}: one of {', '.join(SOLVER_GAINS)}")
         self.desc, self.num_envs = desc, num_envs
         dev, dt = cfg.device, cfg.dtype
         self.map = DriveJointMap(desc, joint_names, device=dev, dtype=dt)
@@ -75,10 +98,22 @@ class PlantCore:
         self.drive_damping = torch.tensor([d.baseline_damping for d in drives], device=dev, dtype=dt)
         standing = torch.tensor([desc.joints[n].standing_offset_rad if n in desc.joints else 0.0
                                  for n in physical_joints], device=dev, dtype=dt)
+        self._solver_standing = standing
         k0, d0 = self.solver_map.joint_space_gains(self.drive_stiffness, self.drive_damping, standing)
         # Constant per-episode solver gains [E, J], written at reset only.
         self.k0 = k0.expand(num_envs, -1).clone()
         self.d0 = d0.expand(num_envs, -1).clone()
+        # The same gains in the drive frame [E, D] (realized: randomized scales included), which the gain check
+        # compares a demand against: the baseline, or with solver_gains "demand" the reset demand's.
+        self.solver_stiffness = self.drive_stiffness.expand(num_envs, -1).clone()
+        self.solver_damping = self.drive_damping.expand(num_envs, -1).clone()
+        # solver_gains "demand": per env and drive, whether the solver follows the reset demand's gains (else the
+        # baseline) and those gains as demanded (before the scales).
+        self._follows = torch.zeros(num_envs, self.map.num_drives, device=dev, dtype=torch.bool)
+        self._follow_kp = self.solver_stiffness.clone()
+        self._follow_kd = self.solver_damping.clone()
+        # Host-side flag for the front end: k0, d0 changed and are due to be written to the solver (and cleared).
+        self.solver_gains_changed = False
         self.actuated = self.solver_map.actuated_joints
         self._jacs: list[torch.Tensor] = []
         self.post_state: tuple | None = None
@@ -114,7 +149,18 @@ class PlantCore:
     # -- demands ----------------------------------------------------------------------------------
 
     def reset(self, env_ids: torch.Tensor, demand: DriveDemand | None = None) -> None:
+        """Reset ``env_ids``: drives off, or ``demand`` (one row per env, or one for all) in force. With solver gains
+        ``"demand"`` a reset demand also sets these envs' solver gains (:meth:`refresh_solver_gains`); a reset without
+        one leaves them."""
         self.bank.reset(env_ids, demand)
+        if self.cfg.solver_gains == "demand" and demand is not None:
+            n = len(env_ids)
+            kp = demand.stiffness_nm_per_rad.to(self._follow_kp.dtype).expand(n, -1)
+            kd = demand.damping_nm_s_per_rad.to(self._follow_kd.dtype).expand(n, -1)
+            self._follows[env_ids] = ((demand.law != LAW_DISABLED) & (kp > 0) & (kd > 0)).expand(n, -1)
+            self._follow_kp[env_ids] = kp
+            self._follow_kd[env_ids] = kd
+            self.refresh_solver_gains(env_ids)
         self.gain_warnings.index_fill_(0, env_ids, False)
         self.external_torque.index_fill_(0, env_ids, 0.0)
         self.passive_effort.index_fill_(0, env_ids, 0.0)
@@ -122,6 +168,26 @@ class PlantCore:
                (demand.law[:, self.backdrive_drives] == LAW_DISABLED).expand(len(env_ids), -1))
         self.drive_off[env_ids] = off
         self.friction_changed = True
+
+    def refresh_solver_gains(self, env_ids: torch.Tensor) -> None:
+        """Solver gains ``"demand"``: set ``k0, d0`` of ``env_ids`` (in place) from their reset demand's gains times the
+        drives' current ``p_scale``/``d_scale``, the baseline for a drive the solver does not follow, and flag them for
+        the front end to write. A front end that redraws the scales after the reset demand calls this again. Nothing
+        with ``"baseline"``."""
+        if self.cfg.solver_gains != "demand":
+            return
+        bank, n = self.bank, len(env_ids)
+        follows = self._follows[env_ids]
+        kp = torch.where(follows, self._follow_kp[env_ids] * bank.p_scale[env_ids].to(self._follow_kp.dtype),
+                         self.drive_stiffness.expand(n, -1))
+        kd = torch.where(follows, self._follow_kd[env_ids] * bank.d_scale[env_ids].to(self._follow_kd.dtype),
+                         self.drive_damping.expand(n, -1))
+        self.solver_stiffness[env_ids] = kp
+        self.solver_damping[env_ids] = kd
+        k0, d0 = self.solver_map.joint_space_gains(kp, kd, self._solver_standing)
+        self.k0[env_ids] = k0
+        self.d0[env_ids] = d0
+        self.solver_gains_changed = True
 
     def joint_friction(self) -> torch.Tensor:
         """Solver Coulomb friction ``[E, J]``: the enabled friction, the back-drive torque on the joints of the 1:1
@@ -132,12 +198,12 @@ class PlantCore:
         return f
 
     def submit(self, demand: DriveDemand, arrival_ns: torch.Tensor, env_mask: torch.Tensor | None = None):
-        # The solver gains are the baseline drive gains, so shaping is stable up to twice those. The check uses
-        # the realized gains (randomized scales included) of the envs this demand reaches.
+        # Shaping is stable up to twice the solver gains (the baseline, or each env's reset demand's). The check
+        # uses the realized gains (randomized scales included) of the envs this demand reaches.
         bank = self.bank
         flagged = outside_stable_region(
             demand.stiffness_nm_per_rad * bank.p_scale, demand.damping_nm_s_per_rad * bank.d_scale,
-            self.drive_stiffness, self.drive_damping) & (demand.law != LAW_DISABLED)
+            self.solver_stiffness, self.solver_damping) & (demand.law != LAW_DISABLED)
         if env_mask is not None:
             flagged &= env_mask.unsqueeze(1)
         self.gain_warnings |= flagged
@@ -163,6 +229,8 @@ class PlantCore:
         target = q.clone()
         a = self.actuated
         target[:, a] = shaped_position_target(q[:, a], qd[:, a], tau[:, a], self.k0[:, a], self.d0[:, a])
+        if self.cfg.target_lead:
+            target[:, a] += qd[:, a] * (self.cfg.physics_period_ns * 1e-9)
         return target
 
     def _relief(self, qd: torch.Tensor, out: DriveOutput) -> torch.Tensor:

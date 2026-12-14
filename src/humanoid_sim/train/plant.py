@@ -26,6 +26,10 @@ sits between demands and the solver:
   rewards;
 * :meth:`RobotPlant.reset` writes the state of the envs being reset and redraws their device parameters;
   :meth:`RobotPlant.set_level` redraws everything at a new randomization level (solver writes: rare);
+* the solver PD runs at constant per-episode gains: the description's baseline (``TrainPlantCfg.solver_gains``
+  ``"baseline"``, the default), or the gains of the demand each reset puts in force, realized scales included
+  (``"demand"``: the solver integrates the drive's PD; :mod:`humanoid_sim.core`), which :meth:`RobotPlant.pre_physics`
+  writes to the solver before the first step after the reset;
 * :meth:`RobotPlant.log` writes named signals of a few envs into a Rerun recording at plant time
   (:class:`~humanoid_sim.signals.log.SignalLog`, attached with :meth:`RobotPlant.attach_log`): a host copy per
   call, so for inspection runs, not steady-state training.
@@ -76,6 +80,13 @@ class TrainPlantCfg:
     # Kamino worlds over their contact capacity: stop the run (False), or leave them to the consumer, which reads
     # ``physics.contact_capacity.kamino_contact_overflow()`` after each physics step and ends those episodes (True).
     flag_contact_overflow: bool = False
+    # The solver PD's per-episode gains (PlantCfg.solver_gains): "baseline", the description's, every drive's own gains
+    # target-shaped on top (explicit over the step); "demand", each env's reset demand's (its realized scales included),
+    # integrated by the solver (implicitly on Kamino; MJWarp's rk4 is explicit), written at reset.
+    solver_gains: str = "baseline"
+    # Move every shaped target ahead by one period of the joint's velocity (PlantCfg.target_lead): the implicit PD's
+    # P term then lags no more than the drive's own loop does. Meant with solver_gains "demand" on Kamino.
+    target_lead: bool = False
 
 
 @dataclass
@@ -208,6 +219,8 @@ class RobotPlant:
         self.core = PlantCore(self.desc, self.joints, e, PlantCfg(robot=cfg.robot, physics_period_ns=self.period_ns,
                                                                   queue_capacity=cfg.queue_capacity,
                                                                   **profile_current(self.profile),
+                                                                  solver_gains=cfg.solver_gains,
+                                                                  target_lead=cfg.target_lead,
                                                                   device=str(self.device)), solver_joint_names=physical)
         self.solver_joint_ids = torch.tensor([robot.joint_names.index(n) for n in self.core.solver_map.joint_names],
                                             device=self.device)
@@ -780,7 +793,9 @@ class RobotPlant:
         """Redraw everything at ``level`` and write it (solver parameters too: expensive, keep rare)."""
         self.randomizer.set_level(level)
         self._write_physics()
-        self._write_device(torch.arange(self.num_envs, device=self.device))
+        every = torch.arange(self.num_envs, device=self.device)
+        self._write_device(every)
+        self.core.refresh_solver_gains(every)  # solver gains "demand": the redrawn gain scales
 
     # -- demands and stepping ---------------------------------------------------------------------
 
@@ -818,6 +833,18 @@ class RobotPlant:
             zero = torch.zeros(len(env_ids), len(relaxed), device=self.device, dtype=q.dtype)
             self.robot.write_joint_state_to_sim_index(position=zero, velocity=zero, joint_ids=relaxed,
                                                       env_ids=env_ids)
+
+    def _write_solver_gains(self) -> None:
+        """Write the solver PD gains (:attr:`PlantCore.k0`, ``d0``, every env's actuated joints) if a reset changed
+        them (solver gains ``"demand"``): once per reset, outside the drive graph, before the next physics step."""
+        core = self.core
+        if not core.solver_gains_changed:
+            return
+        core.solver_gains_changed = False
+        a = core.actuated
+        ids = self.solver_joint_ids[a]
+        self.robot.write_joint_stiffness_to_sim_index(stiffness=core.k0[:, a].float(), joint_ids=ids)
+        self.robot.write_joint_damping_to_sim_index(damping=core.d0[:, a].float(), joint_ids=ids)
 
     def _write_friction(self) -> None:
         """Write the back-drive joints' solver friction (:meth:`PlantCore.joint_friction`) if a reset or a demand
@@ -867,6 +894,7 @@ class RobotPlant:
         effort[:, self.solver_joint_ids] = self.core.passive_effort.to(effort.dtype)
         tc.set_effort_index(value=effort)
         self._write_friction()
+        self._write_solver_gains()
         self.gantry.apply(self.t_ns)
         if self._kamino_stops is not None:
             self._kamino_stops.apply()
@@ -941,6 +969,7 @@ class RobotPlant:
         self.core.reset(env_ids, demand)
         self.randomizer.draw_reset(env_ids)
         self._write_device(env_ids)
+        self.core.refresh_solver_gains(env_ids)  # solver gains "demand": the reset demand's at the gain scales drawn
         if self.sampler is not None:
             self.sampler.reset(env_ids)
         self._hist_ns.index_fill_(0, env_ids, -1)
