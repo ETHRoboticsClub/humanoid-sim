@@ -7,6 +7,10 @@ robot: ethrc_v1_newlegs
 extends: ethrc_v1
 
 model:
+  # The delivery has 781 collision meshes (most of them fasteners, which PR 66 has not yet tagged visual-only) where the V1's has
+  # 177. With per_body hulls they only feed the hulls; kept as disabled shapes they made 804 shapes per world against 200 and
+  # ran a 4096-world training out of host memory. Deactivated instead: the same 23 colliders.
+  drop_merged_source_colliders: true
   # The V1's list with the ankle universal joints' bodies of the new delivery (foot against shank on each side; both are inside
   # self_collision_hops anyway, listed so per_mesh hulls stay filtered too).
   contact_excludes:

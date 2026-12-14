@@ -370,3 +370,33 @@ def test_fixed_joint_collapse_keeps_the_world_anchor_body():
     assert builder.joint_label == ["world_anchor"]
     assert builder.joint_parent == [-1]
     assert builder.body_mass == [3.0]
+
+
+def test_dropping_the_merged_source_colliders_keeps_the_hulls_and_removes_the_disabled_shapes(desc, tmp_path):
+    """model.drop_merged_source_colliders: the delivered collision meshes the per_body hulls replace are deactivated, not kept
+    as disabled shapes; the enabled colliders, their hull points and the masses are the same as without it."""
+    pytest.importorskip("scipy")
+    import json
+
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    def build(drop, root):
+        profile = load_profile(desc.robot)
+        profile["model"] |= {"collision_hulls": "per_body", "drop_merged_source_colliders": drop}
+        path = build_asset(desc, profile, root)
+        stage = Usd.Stage.Open(str(path))
+        shapes = [p for p in stage.Traverse() if p.HasAPI(UsdPhysics.CollisionAPI)]
+        enabled = {str(p.GetPath()): np.asarray(UsdGeom.Mesh(p).GetPointsAttr().Get()) if p.IsA(UsdGeom.Mesh) else None
+                   for p in shapes if UsdPhysics.CollisionAPI(p).GetCollisionEnabledAttr().Get() is not False}
+        masses = {str(p.GetPath()): UsdPhysics.MassAPI(p).GetMassAttr().Get() for p in stage.Traverse()
+                  if p.HasAPI(UsdPhysics.MassAPI)}
+        return shapes, enabled, masses, json.loads((path.parent / "asset.json").read_text())
+
+    kept, enabled_kept, masses_kept, meta = build(False, tmp_path / "kept")
+    dropped, enabled_dropped, masses_dropped, _ = build(True, tmp_path / "dropped")
+    assert enabled_dropped.keys() == enabled_kept.keys()
+    for k, pts in enabled_kept.items():
+        assert (pts is None and enabled_dropped[k] is None) or np.array_equal(pts, enabled_dropped[k])
+    assert masses_dropped == masses_kept
+    # left: the enabled colliders and the meshes the sole boxes replace (disabled, as without the option)
+    assert len(dropped) == len(enabled_kept) + len(meta["sole_boxes"]) < len(kept)
