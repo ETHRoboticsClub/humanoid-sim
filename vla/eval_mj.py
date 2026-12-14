@@ -6,6 +6,8 @@ streamed into SONIC's latent input (LatentInput, gear-sonic-v1.1) and the hand t
 gen_mj.py (Controls' MuJoCo G1, 5 ms), with the same draw of stance, objects and their physics, from other seeds.
 
     python vla/eval_mj.py --task pick --episodes 20 --seed 9000 --server tcp://127.0.0.1:5550 --out OUT [--video 4]
+
+--ood NAME changes the image, the camera, the table or the instruction as ood.py says, on the same scenes.
 """
 
 from __future__ import annotations
@@ -51,6 +53,9 @@ def main() -> None:
     p.add_argument("--start", choices=("defaults", "planner"), default="defaults",
                    help="how SONIC holds the robot before the policy starts: its default pose as a still reference (as "
                         "gen_mj.py's episodes start), or the planner's idle stand (as the robot stands before a task)")
+    p.add_argument("--ood", default="none", help="an out-of-distribution check (ood.CONDITIONS)")
+    p.add_argument("--policy-video", type=int, default=0,
+                   help="episodes whose images as sent to the policy (2.5 Hz) are written as a video, the first also as a png")
     p.add_argument("--controls", default=os.path.expanduser("~/controls/ros2_ws/src"))
     p.add_argument("--bundle", default=os.path.expanduser("~/sonic/gear-sonic-v1.1"))
     p.add_argument("--desc", default=os.path.expanduser(f"~/humanoid-urdf/{ROBOT}"))
@@ -86,6 +91,11 @@ def main() -> None:
     from plan import plan_episode
     from scene import draw_scene, thermos_spin_deg
     import policy_image
+    import ood
+
+    cond = ood.CONDITIONS[args.ood]
+    args.head_deg = cond.get("head_deg", args.head_deg)
+    args.image_delay_ticks = cond.get("image_delay_ticks", args.image_delay_ticks)
     from gen_mj import CLEAR_HAND_M, CLEAR_THERMOS_M, HAND_KD, HAND_KP, HAND_TAU, HANDS, PROMPTS, Scene, yaw_R
 
     desc_dir = Path(args.desc)
@@ -146,7 +156,10 @@ def main() -> None:
         physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
         physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
         prompt = str(rng.choice(PROMPTS[args.task]))
+        prompt = cond.get("prompt", prompt)  # drawn all the same: the scenes stay the plain evaluation's
         look = {"spin": {"thermos": thermos_spin_deg(rng, HERE / "assets")}} if "thermos" in placed else {}
+        look.update(cond.get("look", {}))
+        perturb = ood.Image(cond.get("image"), np.random.default_rng([args.seed, ep]))
         original = up.add_environment
 
         def add_env(spec, environment):
@@ -212,7 +225,7 @@ def main() -> None:
         hist = []
         hand_plan = {}
         seq, tick = 0, 0
-        frames_ego, frames_obs = [], []
+        frames_ego, frames_obs, frames_pol = [], [], []
         n_ticks = int(args.seconds * HZ)
         idle_ticks = int(1.5 * HZ)
         calls, call_s = 0, 0.0
@@ -246,7 +259,10 @@ def main() -> None:
                 k_img = max(tick - args.image_delay_ticks, 0)
                 img = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
                                   task=args.task, head_deg=args.head_deg))
+                img = perturb(img)
                 last_img = img
+                if ep < args.policy_video:
+                    frames_pol.append(img)
                 stt = state(t_ns)
                 state_msg = {}
                 for g in layout.state_groups:
@@ -288,8 +304,8 @@ def main() -> None:
                     f_ = np.array(img, dtype=np.uint8, copy=True)
                 else:
                     k_img = max(tick - args.image_delay_ticks, 0)
-                    f_ = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
-                                     task=args.task, head_deg=args.head_deg))
+                    f_ = perturb(render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1],
+                                             rfr=rfr, task=args.task, head_deg=args.head_deg)))
                 frames_ego.append(policy_image.shade_outside(f_) if f_.shape[:2] == policy_image.SOURCE_HW else f_)
                 frames_obs.append(render(dict(bodies=hist[-1][0], body_names=body_names, objects=hist[-1][1], rfr=rfr,
                                               task=args.task, head_deg=args.head_deg, observer=True)))
@@ -338,7 +354,7 @@ def main() -> None:
         ok = ok and not too_close
         detail.update(zed_clearance_m={k: round(v, 3) for k, v in clear.items() if v < 9.0}, too_close_to_zed=too_close)
         edge_x = cfg["table"]["center_xy_m"][0] - cfg["table"]["half_xy_m"][0]
-        r = dict(episode=ep, task=args.task, prompt=prompt, success=ok, fell=fell, calls=calls,
+        r = dict(episode=ep, task=args.task, ood=args.ood, prompt=prompt, success=ok, fell=fell, calls=calls,
                  mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1),
                  pelvis_to_edge_m=round(float(edge_x - rfr[0, 3]), 3), stance_yaw_deg=round(math.degrees(yaw), 1), **detail)
         results.append(r)
@@ -352,8 +368,19 @@ def main() -> None:
                 for f_ in fr:  # 25 fps, real time
                     w.append_data(f_)
                 w.close()
+        if frames_pol:
+            import imageio.v2 as imageio
+
+            imageio.imwrite(out / f"eval_{args.task}_{ep:03d}_policy.png", frames_pol[0])
+            w = imageio.get_writer(out / f"eval_{args.task}_{ep:03d}_policy.mp4", fps=HZ / VIDEO_EVERY, codec="libx264",
+                                   macro_block_size=8)
+            for f_ in frames_pol:  # each image held until the next call's, real time
+                for _ in range(round(HZ / 2.5 / VIDEO_EVERY)):
+                    w.append_data(policy_image.shade_outside(f_))
+            w.close()
     ok = sum(r["success"] for r in results)
-    print(f"EVAL SUMMARY {args.task}: {ok}/{len(results)} successful, {sum(r['fell'] for r in results)} fell", flush=True)
+    tag = "" if args.ood == "none" else f" ood {args.ood}"
+    print(f"EVAL SUMMARY {args.task}{tag}: {ok}/{len(results)} successful, {sum(r['fell'] for r in results)} fell", flush=True)
     (out / f"eval_{args.task}_{args.seed}.json").write_text(json.dumps(results, indent=1))
 
 

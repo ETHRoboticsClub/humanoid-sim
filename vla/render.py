@@ -194,7 +194,9 @@ class ZedView:
 
     def frame(self, bodies: np.ndarray, body_names: list, objects: dict, rfr: np.ndarray, task: str, head_rad: float,
               look: dict | None = None, observer: bool = False) -> np.ndarray:
-        """bodies [nb, 7] (pos, wxyz; robot frame), objects name -> [7]; uint8 [400, 640, 3] RGB."""
+        """bodies [nb, 7] (pos, wxyz; robot frame), objects name -> [7]; uint8 [400, 640, 3] RGB. look: the thermos'
+        spin, the robot's look, the camera's roll and shift, and (ood.py) the table's other things to show and their moves
+        (room frame, from where they were filmed)."""
         look = look or {}
         key = tuple(body_names)
         if key not in self._sel:
@@ -209,7 +211,9 @@ class ZedView:
             R[OWNER[n]] = torch.tensor(Rr, device=D, dtype=torch.float32)
             t[OWNER[n]] = torch.tensor(pr - Rr @ np.array(self.cfg["objects"][n]["filmed_origin_m"]), device=D,
                                        dtype=torch.float32)
-        vis = TASK_OBJECTS[task]
+        for n, d in look.get("move", {}).items():  # the table's other things moved from where they were filmed (ood.py)
+            t[OWNER[n]] = torch.tensor([d[0], d[1], 0.0], device=D, dtype=torch.float32)
+        vis = TASK_OBJECTS[task] + tuple(look.get("show", ()))
         hide = tuple(OWNER[n] for n in ss.NAMES[1:] if n not in vis)
         Rb = torch.tensor(quat_R(bodies[:, 3:]), device=D, dtype=torch.float32)
         tb = torch.tensor(bodies[:, :3], device=D, dtype=torch.float32)
