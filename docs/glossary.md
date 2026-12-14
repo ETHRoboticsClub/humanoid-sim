@@ -176,7 +176,7 @@ The thin box on each foot that touches the ground. For the ETHRC V1 the asset bu
 
 ### Solver gains
 
-The constant PD stiffness `k0` and damping `d0` per joint that MJWarp applies implicitly. They are written once at reset. Every other force law is realized by moving the solver's position target (target shaping); see [drives.md](drives.md).
+The constant PD stiffness `k0` and damping `d0` per joint that the solver applies itself (Kamino implicitly; MJWarp's `rk4` explicitly, within its step). They are written at reset only: the [baseline gains](#baseline-gains) by default, or with the training plant's `solver_gains="demand"` the gains of the demand each reset puts in force. Every other force law is realized by moving the solver's position target (target shaping); see [drives.md](drives.md).
 
 ### Standing offset
 

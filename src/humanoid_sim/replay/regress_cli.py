@@ -70,9 +70,12 @@ def replay_bag(args, usd: Path) -> int:
     case = R.Case(Path(args.capture).name, "", {"s3": "", "sha256": bag.sha256, "path": ""}, window, args.warmup, {}, {},
                   support="unknown", scoring="open_loop")
     t = time.time()
-    run = R.run_case(case, Path(args.capture), sim, base=args.base)
+    gains = getattr(args, "solver_gains", "capture")
+    run = R.run_case(case, Path(args.capture), sim, base=args.base, solver_gains=gains)
     wall = time.time() - t
     tag = f"{bag.dataset_id}_{sim.solver}_{sim.integrator}_{sim.period_ns // 1000}us_base-{args.base}"
+    if gains != "capture":
+        tag += f"_gains-{gains}"
     out = Path(args.out) / f"{tag}_{window[0]:g}-{window[1]:g}s"
     out.mkdir(parents=True, exist_ok=True)
     _write_trace(out, run)

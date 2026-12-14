@@ -95,19 +95,21 @@ class DriveJointMap:
         return out
 
     def joint_space_gains(self, stiffness: torch.Tensor, damping: torch.Tensor, q_ref: torch.Tensor):
-        """Diagonal joint-space PD equivalent of per-drive gains ``[D]`` at joint pose ``q_ref`` ``[J]``.
+        """Diagonal joint-space PD equivalent of per-drive gains ``[..., D]`` at joint pose ``q_ref`` ``[J]``.
 
         1:1: unchanged. Ankle hinges: ``diag(Jᵀ K J)`` with ``J`` at ``q_ref`` (walk v2's ``diag(MᵀM)``).
-        Returns ``(K0 [J], D0 [J])``; joints without a drive get 0.
+        Returns ``(K0 [..., J], D0 [..., J])``; joints without a drive get 0.
         """
-        k0 = torch.zeros(len(self.joint_names), device=self.device, dtype=self.dtype)
+        shape = (*stiffness.shape[:-1], len(self.joint_names))
+        k0 = torch.zeros(shape, device=self.device, dtype=self.dtype)
         d0 = torch.zeros_like(k0)
-        k0[self._lin_j] = stiffness[self._lin_d]
-        d0[self._lin_j] = damping[self._lin_d]
+        k0[..., self._lin_j] = stiffness[..., self._lin_d].to(self.dtype)
+        d0[..., self._lin_j] = damping[..., self._lin_d].to(self.dtype)
         for _, d_idx, j_idx, tr in self.ankles:
-            jac = tr.jacobian(q_ref[j_idx].unsqueeze(0))[0]
-            k0[j_idx] = torch.diagonal(jac.T @ torch.diag(stiffness[d_idx]) @ jac)
-            d0[j_idx] = torch.diagonal(jac.T @ torch.diag(damping[d_idx]) @ jac)
+            # diag(Jᵀ K J)_j = Σ_d J[d, j]² K[d]
+            square = tr.jacobian(q_ref[j_idx].unsqueeze(0))[0] ** 2
+            k0[..., j_idx] = stiffness[..., d_idx].to(self.dtype) @ square
+            d0[..., j_idx] = damping[..., d_idx].to(self.dtype) @ square
         return k0, d0
 
 
