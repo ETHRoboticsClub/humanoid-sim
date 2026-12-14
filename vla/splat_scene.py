@@ -149,6 +149,11 @@ class Scene:
         s.c0=torch.stack([s.P[s.own==i].mean(0) if i else torch.zeros(3,device=D) for i in range(len(NAMES))])
         # contact shadows: the table's surface Gaussians, and each thing's lowest centimetre and a half (its footprint)
         h=s.P[:,2]-TOP; s.tbl=torch.nonzero((s.own==0)&(h.abs()<.012)&(s.P[:,0].abs()<.41)&(s.P[:,1].abs()<.71)).squeeze(1); s.foot={}
+        # the room's needles: Gaussians over 2 cm long and over 4 times their middle axis (31k of the room's 3M). The fit
+        # stretched them along what the phone saw edge-on or past (the floor and the bins left of the table), and from the
+        # robot's head they cross the view as translucent streaks, like glare on the lens; the surfaces stay whole without them
+        srt=s.S.sort(1).values; tab=torch.zeros(s.n,dtype=torch.bool,device=D); tab[s.tbl]=True
+        s.op=torch.where((s.own==0)&~tab&~s.istop&(srt[:,2]>.02)&(srt[:,2]>4*srt[:,1]),torch.zeros_like(s.op),s.op)
         gen=torch.Generator(device=D).manual_seed(0)
         for i in range(1,len(NAMES)):
             k=torch.nonzero((s.own==i)&(s.op>.3)).squeeze(1)
