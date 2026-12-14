@@ -40,6 +40,7 @@ torque (:meth:`PlantCore.joint_friction`), which every front end writes to the s
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields
 
 import torch
@@ -48,7 +49,12 @@ from humanoid_sim.devices.bank import DriveBank, DriveOutput
 from humanoid_sim.devices.demand import LAW_DISABLED, DriveDemand
 from humanoid_sim.devices.envelope import TorqueSpeedEnvelope
 from humanoid_sim.devices.feedback import DriveFeedback
-from humanoid_sim.devices.shaping import outside_stable_region, shaped_position_target
+from humanoid_sim.devices.shaping import (
+    outside_stable_region,
+    shaped_damping_bound,
+    shaped_position_target,
+    unstable_shaped_step,
+)
 from humanoid_sim.devices.winding import current_limits
 from humanoid_sim.model.description import Description
 from humanoid_sim.timing.clock import NS_PER_MS, check_period
@@ -119,6 +125,11 @@ class PlantCore:
         self.post_state: tuple | None = None
         self.last: DriveOutput | None = None
         self.gain_warnings = torch.zeros(num_envs, self.map.num_drives, device=dev, dtype=torch.bool)
+        # The inertia each drive moves on its own side [E, D] (kg m², drive frame): the armature of its 1:1 solver joint
+        # (crank shafts included), set by the front end (:meth:`set_drive_inertia`); inf where unknown (no check).
+        self.drive_inertia = torch.full((num_envs, self.map.num_drives), math.inf, device=dev, dtype=dt)
+        # Per env and drive: a demand whose shaped law rings at this step on that inertia (:meth:`submit`).
+        self.step_warnings = torch.zeros_like(self.gain_warnings)
         # External torque on each joint [E, J] (a test's disturbance), on top of the drives' and outside their
         # feedback. Written in place.
         self.external_torque = torch.zeros(num_envs, len(physical_joints), device=dev, dtype=dt)
@@ -162,6 +173,7 @@ class PlantCore:
             self._follow_kd[env_ids] = kd
             self.refresh_solver_gains(env_ids)
         self.gain_warnings.index_fill_(0, env_ids, False)
+        self.step_warnings.index_fill_(0, env_ids, False)
         self.external_torque.index_fill_(0, env_ids, 0.0)
         self.passive_effort.index_fill_(0, env_ids, 0.0)
         off = (True if demand is None else
@@ -189,6 +201,27 @@ class PlantCore:
         self.d0[env_ids] = d0
         self.solver_gains_changed = True
 
+    def set_drive_inertia(self, solver_armature: torch.Tensor) -> None:
+        """Each drive's own-side inertia from the solver joints' armature ``[E, J]`` or ``[J]`` (solver joint order):
+        the armature of the drive's 1:1 joint (a native crank shaft, or a 1:1 joint without the link behind it: the
+        least inertia it moves). Drives without a 1:1 solver joint (hinge-map ankles) stay unchecked."""
+        sm = self.solver_map
+        a = solver_armature.to(self.drive_inertia.dtype).expand(self.num_envs, -1)
+        self.drive_inertia[:, sm._lin_d] = a[:, sm._lin_j]
+
+    def step_report(self, stiffness: torch.Tensor, damping: torch.Tensor) -> dict:
+        """Host-side check of drive gains ``[D]`` or ``[E, D]`` (as demanded, before the scales) against the shaped
+        step's bound on each env's drive inertia: per drive, the worst env's damping over its bound (at or above 1
+        rings) and whether any env rings. A report for a run's start, not for steady state (it syncs)."""
+        bank = self.bank
+        kp = stiffness.to(bank.p_scale.dtype) * bank.p_scale
+        kd = damping.to(bank.d_scale.dtype) * bank.d_scale
+        bound = shaped_damping_bound(kp, self.solver_stiffness, self.solver_damping, self.drive_inertia,
+                                     self.cfg.physics_period_ns * 1e-9, lead=self.cfg.target_lead)
+        ratio = (kd / bound).amax(0)
+        return {d: {"damping_over_bound": float(r), "rings": bool(r >= 1.0)}
+                for d, r in zip(self.map.drive_names, ratio.tolist(), strict=True)}
+
     def joint_friction(self) -> torch.Tensor:
         """Solver Coulomb friction ``[E, J]``: the enabled friction, the back-drive torque on the joints of the 1:1
         drives that are off. The front end writes it when :attr:`friction_changed` (and clears that)."""
@@ -204,9 +237,17 @@ class PlantCore:
         flagged = outside_stable_region(
             demand.stiffness_nm_per_rad * bank.p_scale, demand.damping_nm_s_per_rad * bank.d_scale,
             self.solver_stiffness, self.solver_damping) & (demand.law != LAW_DISABLED)
+        # The 2x region ignores inertia and step: also flag a drive whose shaft rings at this step under the shaped
+        # law (devices.shaping.unstable_shaped_step), which the solver gains "demand" rule out.
+        ringing = unstable_shaped_step(
+            demand.stiffness_nm_per_rad * bank.p_scale, demand.damping_nm_s_per_rad * bank.d_scale,
+            self.solver_stiffness, self.solver_damping, self.drive_inertia, self.cfg.physics_period_ns * 1e-9,
+            lead=self.cfg.target_lead) & (demand.law != LAW_DISABLED)
         if env_mask is not None:
             flagged &= env_mask.unsqueeze(1)
+            ringing &= env_mask.unsqueeze(1)
         self.gain_warnings |= flagged
+        self.step_warnings |= ringing
         self.bank.submit(demand, arrival_ns, env_mask)
         # The friction follows the demand when it is submitted, not when it arrives.
         off = (demand.law[:, self.backdrive_drives] == LAW_DISABLED).expand_as(self.drive_off)

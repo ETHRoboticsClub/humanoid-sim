@@ -581,6 +581,8 @@ class RobotPlant:
             self._stops.write(scaled_solref(self._stops_solref0, v.get("crank_stop_stiffness", ones),
                                             v.get("crank_stop_damping", ones)))
             self._physics_manager.add_model_change(self._stops.flag)
+        # Each drive's own-side inertia (its 1:1 joint's armature) for the shaped step's check (PlantCore.step_warnings).
+        self.core.set_drive_inertia(r.data.joint_armature.torch[:, self.solver_joint_ids])
 
     def _write_device(self, env_ids: torch.Tensor) -> None:
         v, bank = self.randomizer.values, self.core.bank
