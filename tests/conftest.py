@@ -45,13 +45,13 @@ PARTS = {
 
 
 def built_usd(robot: str, *, base_joints: bool = False, ankle_compliance: bool = False,
-              joint_give: tuple[str, ...] | None = None) -> Path:
+              joint_give: tuple[str, ...] | None = None, load_tilt: tuple[str, ...] = ()) -> Path:
     """The built asset's USD for ``robot`` (``joint_give`` None: the profile's joint give, as `build-asset` builds it;
     an empty tuple: none, built here when missing, as the CLI does not build it); skips the test when it is not
     built."""
     desc, profile = Description.load(robot), load_profile(robot)
     out = asset_dir(desc, profile, ASSETS, base_joints=base_joints, ankle_compliance=ankle_compliance,
-                    joint_give=joint_give)
+                    joint_give=joint_give, load_tilt=load_tilt)
     if not (out / "asset.json").exists() and joint_give == () and asset_dir(
             desc, profile, ASSETS, base_joints=base_joints, ankle_compliance=ankle_compliance).joinpath(
             "asset.json").exists():
@@ -60,7 +60,8 @@ def built_usd(robot: str, *, base_joints: bool = False, ankle_compliance: bool =
         build_asset(desc, profile, ASSETS, base_joints=base_joints, ankle_compliance=ankle_compliance, joint_give=())
     if not (out / "asset.json").exists():
         flag = (" --base-joints" if base_joints else " --ankle-compliance" if ankle_compliance
-                else f" --joint-give {' '.join(joint_give)}" if joint_give else "")
+                else f" --joint-give {' '.join(joint_give)}" if joint_give
+                else f" --load-tilt {' '.join(load_tilt)}" if load_tilt else "")
         pytest.skip(f"robot asset not built ({out}); run `humanoid-sim --robot {robot} build-asset{flag}` in the "
                     "Isaac Lab image")
     return out / json.loads((out / "asset.json").read_text())["usd"]
