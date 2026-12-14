@@ -7,8 +7,9 @@
 # whether it carries them: false while the hardware master is still draining
 # the paced SDO writes, and false while DAMPING or the POWERED body mode has
 # the drive at P=0 (the stiff pair is restored when that is released).
-# `applied` is the conjunction over every drive and requires that no ramp is
-# running. `failed` latches when a write exhausted its retries; the drives in
+# `applied` is the conjunction over every drive the host ever reached (one never
+# reached has nothing to confirm; its `motor_applied` stays false) and requires
+# that no ramp is running. `failed` latches when a write exhausted its retries; the drives in
 # `failed_motors` then hold UNKNOWN gains and need manual intervention.
 #
 # While a HOLD with ramp_s runs, kp/kd are the ramp's current sample, the target
