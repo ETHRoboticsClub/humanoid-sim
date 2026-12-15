@@ -1,5 +1,6 @@
 """Out-of-distribution checks for the closed-loop evaluation (eval_mj.py --ood NAME): what the robot's head camera, its
-mount, the table or the instruction may do on the robot that the training episodes never did.
+mount, the table or the instruction may do on the robot that the training episodes never did, and where the robot, the
+thermos and the basket may stand when people place them by eye (the placement conditions, below CONDITIONS).
 
 The image changes are made to the head camera's whole image as the bridge sends it (640 x 400, before serve.py's crop),
 in this order: the light (gain, white balance, contrast, colour, a shadow), the optics (a smudge, defocus), the sensor
@@ -46,6 +47,77 @@ CONDITIONS = {
     "delay": dict(about="the image 120 ms old (6 ticks of 20 ms)", image_delay_ticks=6),
     "prompt": dict(about="an instruction never trained on", prompt="grab the thermos and drop it in the basket"),
 }
+
+# Where the robot and the things stand. Their marks are the middle of the pick's training draws (scene.json: the stance's
+# pelvis_xy_m square to the table, the objects' xy_m and yaw_rad); in the robot's frame at its mark (x ahead, y left):
+# the pelvis 0.40 m from the table's edge, the thermos 0.54 m ahead and 0.17 m right, the basket's middle 0.64 m ahead
+# and 0.11 m left. A placement condition puts one of them off its mark, in that frame: the robot further back from the
+# edge, to its left or turned to its left; a thing further from the robot, to the robot's left or turned to its left. The
+# others stay where they are; a turned basket is slid clear of the table's edge and the thermos, as a person would. Every
+# episode also scatters all three as placing them by eye would (EYE, uniform), and draws the physics, the instruction
+# and the thermos' look as the plain evaluation does.
+# For scale, the training draws (scene.json, then kept where the scripted arm can do the pick): the stance +-6 cm to and
+# from the table, +-15 cm sideways, +-15 deg; the thermos +-10 cm by +-12 cm (0.47-0.64 m ahead, 0.28 m right to 0.05 m
+# left), the basket +-8 cm by +-10 cm and +-30 deg.
+EYE = dict(robot_m=0.02, robot_deg=3.0, thing_m=0.02, basket_deg=5.0)
+PLACES = {  # key: unit, the values, what + means
+    "robot_back": ("cm", (-8, -4, 4, 8, 12), "the robot further back from the table's edge (mark: pelvis 40 cm from it)"),
+    "robot_left": ("cm", (-20, -10, 10, 20), "the robot to its left along the table"),
+    "robot_turn": ("deg", (-30, -20, -10, 10, 20, 30), "the robot turned to its left"),
+    "thermos_far": ("cm", (-6, 6, 12, 18), "the thermos further from the robot"),
+    "thermos_left": ("cm", (-10, 5), "the thermos to the robot's left, toward the basket"),  # 12 cm right: the table ends
+    "basket_far": ("cm", (5, 10, 20), "the basket further from the robot"),
+    "basket_left": ("cm", (-5, 10, 20), "the basket to the robot's left, away from the thermos"),
+    "basket_turn": ("deg", (-60, -30, 30, 60, 90, 180), "the basket turned to the robot's left"),
+}
+CONDITIONS["at_marks"] = dict(about="the robot, the thermos and the basket at their marks, placed by eye", place={})
+for _k, (_unit, _values, _what) in PLACES.items():
+    for _v in _values:
+        CONDITIONS[f"{_k}{_v:+d}"] = dict(about=f"{_what}: {_v:+d} {_unit}", place={_k: _v})
+
+
+def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 200):
+    """The pick's scene of a placement condition, as scene.draw_scene's: (the stance's yaw rad, room_from_robot [4x4],
+    name -> (xy, yaw) in the room, name -> room pose [4x4])."""
+    from scene import _gap_m, _on_table, yaw_R
+
+    task, h = cfg["tasks"]["pick"], cfg["stance"]["heading_rad"]
+    ahead, left = np.array([math.cos(h), math.sin(h)]), np.array([-math.sin(h), math.cos(h)])
+    off = lambda k: place.get(k, 0.0)  # noqa: E731
+    for _ in range(tries):
+        eye = lambda k: float(rng.uniform(-EYE[k], EYE[k]))  # noqa: E731
+        yaw = math.radians(off("robot_turn") + eye("robot_deg"))
+        rfr = np.eye(4)
+        rfr[:3, :3] = yaw_R(h + yaw)
+        rfr[:2, 3] = (np.array(task["pelvis_xy_m"]) - ahead * (off("robot_back") / 100 + eye("robot_m"))
+                      + left * (off("robot_left") / 100 + eye("robot_m")))
+        placed = {}
+        for n in ("thermos", "basket"):
+            spot = task["objects"][n]
+            xy = (np.array(spot["xy_m"]) + ahead * (off(f"{n}_far") / 100 + eye("thing_m"))
+                  + left * (off(f"{n}_left") / 100 + eye("thing_m")))
+            turn = off(f"{n}_turn") + (eye("basket_deg") if n == "basket" else 0.0)
+            placed[n] = (xy, spot.get("yaw_rad", 0.0) + math.radians(turn))
+        if "basket_turn" in place:  # turned, a corner may hang over the front edge or reach the thermos: a person slides
+            for _ in range(15):  # the basket back onto the table, then to the robot's left until it is as clear of the
+                if _on_table(cfg, {"basket": placed["basket"]}):  # thermos as the training's draws keep it (5 cm)
+                    break
+                placed["basket"] = (placed["basket"][0] + 0.01 * ahead, placed["basket"][1])
+            for _ in range(15):
+                if _gap_m(cfg, placed) >= 0.05:
+                    break
+                placed["basket"] = (placed["basket"][0] + 0.01 * left, placed["basket"][1])
+        if _on_table(cfg, placed) and _gap_m(cfg, placed) >= 0.01:
+            break
+    else:
+        raise RuntimeError(f"no placement {place} keeps the thermos and the basket on the table and apart")
+    poses = {}
+    for n, (xy, a) in placed.items():
+        T = np.eye(4)
+        T[:3, :3] = yaw_R(a)
+        T[:3, 3] = [xy[0], xy[1], cfg["table"]["top_m"] + cfg["objects"][n]["base_above_top_m"] + 0.001]
+        poses[n] = T
+    return yaw, rfr, placed, poses
 
 
 class Image:

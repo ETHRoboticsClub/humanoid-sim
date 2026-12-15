@@ -7,7 +7,9 @@ gen_mj.py (Controls' MuJoCo G1, 5 ms), with the same draw of stance, objects and
 
     python vla/eval_mj.py --task pick --episodes 20 --seed 9000 --server tcp://127.0.0.1:5550 --out OUT [--video 4]
 
---ood NAME changes the image, the camera, the table or the instruction as ood.py says, on the same scenes.
+--ood NAME changes the image, the camera, the table or the instruction as ood.py says, on the same scenes, or puts the
+robot, the thermos and the basket at their marks with one of them off it (ood.py's placement conditions). Every result
+says where the things stood in the robot's frame and whether the scripted arm could do the pick from there (reachable).
 """
 
 from __future__ import annotations
@@ -89,7 +91,7 @@ def main() -> None:
     from camera import thermos_axis, torso_to_camera
     from kinematics import Urdf
     from plan import plan_episode
-    from scene import draw_scene, thermos_spin_deg
+    from scene import _gap_m, draw_scene, thermos_spin_deg
     import policy_image
     import ood
 
@@ -117,11 +119,11 @@ def main() -> None:
     stand = np.eye(4)
     stand[2, 3] = 0.764  # gen_mj.STAND_BASE_H
 
-    def feasible(rfr: np.ndarray, poses: dict) -> bool:
+    def feasible(rfr: np.ndarray, poses: dict, r=None) -> bool:
         """As gen_mj.py: only the scenes the scripted arm can do from where the robot stands (the training data's)."""
         objs = {n: np.linalg.inv(rfr @ stand) @ T for n, T in poses.items()}
-        return plan_episode(args.task, plan_urdf, dict(defaults), objs, cfg, np.random.default_rng(int(rng.integers(2**31))),
-                            list(names), {"check": True}).ok
+        r = np.random.default_rng(int(rng.integers(2**31))) if r is None else r
+        return plan_episode(args.task, plan_urdf, dict(defaults), objs, cfg, r, list(names), {"check": True}).ok
 
     client = Gr00tClient(Endpoint.parse(args.server), None)
     client.ping(5.0)
@@ -150,9 +152,18 @@ def main() -> None:
     for ep in range(args.episodes):
         t0 = time.time()
         task = cfg["tasks"][args.task]
-        yaw, off, rfr, _, poses, _ = draw_scene(cfg, args.task, rng, None if args.walk else feasible, args.walk)
+        yaw, off, rfr, room_xy, poses, _ = draw_scene(cfg, args.task, rng, None if args.walk else feasible, args.walk)
+        if "place" in cond:  # drawn all the same, so the physics, instruction and look stay the plain evaluation's
+            yaw, rfr, room_xy, poses = ood.place_scene(cfg, cond["place"], np.random.default_rng([args.seed, ep, 1]))
+        where = dict(reachable=bool(feasible(rfr, poses, np.random.default_rng([args.seed, ep, 2]))),
+                     pelvis_side_m=round(float(rfr[1, 3] - cfg["tasks"][args.task]["pelvis_xy_m"][1]), 3))
         robot_from_room = np.linalg.inv(rfr)
         placed = {n: robot_from_room @ T for n, T in poses.items()}
+        for n, T in placed.items():  # in the robot's frame at its stance: x ahead, y left
+            where[f"{n}_xy_robot_m"] = T[:2, 3].round(3).tolist()
+            where[f"{n}_yaw_robot_deg"] = round(math.degrees(math.atan2(T[1, 0], T[0, 0])), 1)
+        if {"thermos", "basket"} <= placed.keys():
+            where["gap_m"] = round(float(_gap_m(cfg, room_xy)), 3)
         physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
         physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
         prompt = str(rng.choice(PROMPTS[args.task]))
@@ -356,7 +367,8 @@ def main() -> None:
         edge_x = cfg["table"]["center_xy_m"][0] - cfg["table"]["half_xy_m"][0]
         r = dict(episode=ep, task=args.task, ood=args.ood, prompt=prompt, success=ok, fell=fell, calls=calls,
                  mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1),
-                 pelvis_to_edge_m=round(float(edge_x - rfr[0, 3]), 3), stance_yaw_deg=round(math.degrees(yaw), 1), **detail)
+                 pelvis_to_edge_m=round(float(edge_x - rfr[0, 3]), 3), stance_yaw_deg=round(math.degrees(yaw), 1), **where,
+                 **detail)
         results.append(r)
         print("EVAL " + json.dumps(r), flush=True)
         if frames_ego:
