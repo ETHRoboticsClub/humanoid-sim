@@ -307,11 +307,11 @@ Checkpoints, datasets, episodes and evaluations: `s3://ethrc-g1-sim-artifacts-e7
 
   | Pick, v9 | Image to frames | In the basket |
   |---|---|---|
-  | no entry, things 37 cm marks | 160-320 ms | 11 / 72 |
+  | no entry, 37 cm marks | 160-320 ms | 11 / 72 |
   | entry, 37 cm marks | 240 ms | 29 / 40 |
   | entry, 37 cm marks | 320 ms | 14 / 20 |
   | entry, 37 cm marks | 480 ms | 1 / 20 |
-  | entry, the marks above (35.5 cm) | 240 ms | 29 / 35 |
+  | entry, the marks above (35.5 cm) | 240 ms | 34 / 40 |
   | entry, v9's own wide draws | 240 ms | 13 / 20 |
   | started in the demonstrations' stand, 37 cm marks | 240 ms | 17 / 20 |
   | push the basket 6+ cm left, entry | 240 ms | 14 / 20 |
