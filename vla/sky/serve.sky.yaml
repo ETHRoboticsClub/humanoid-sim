@@ -7,7 +7,7 @@ name: vla-serve
 workdir: .
 
 resources:
-  infra: aws/eu-central-1  # Frankfurt, the AWS region nearest the lab: a call carries a 768 kB image
+  infra: aws/eu-central-1  # Frankfurt, the AWS region nearest the lab
   accelerators: {L4:1, A10G:1, L40S:1}
   cpus: 4+
   memory: 32+

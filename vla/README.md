@@ -282,18 +282,30 @@ Checkpoints, datasets, episodes and evaluations: `s3://ethrc-g1-sim-artifacts-e7
 
 ## Deploying
 
-- **Wire fix first:** Controls #596 must be merged first. Before it, the robot's bridge sends the hand state in another order than every unitree_g1_sonic dataset has.
-
+- **Wire fix first:** the robot's checkout must have Controls #596 (merged 2026-12-11). Before it, the robot's bridge sends the hand state in another order than every unitree_g1_sonic dataset has.
+- **Hand limits:** the bridge checks every hand frame against the joints' limits and sends none when one value is outside;
+  it never clamps. The demonstrations close index_0 and middle_0 to 1.571 rad, and their limit is 1.5708, so the closed
+  hand is refused whole. `serve.py` clamps the hand targets 0.001 rad inside the limits (`hand_limits.py`), and
+  `eval_mj.py` refuses frames as the bridge does (`hand_frames_refused`).
 - **Camera:** v1-v3 are trained on the ZED Mini's left eye in colour (`ETHRC_CAMERA_ZED_LEFT_COLOR=1`) with the head
   pitched 20 deg down; the head now carries the OAK-D W in the crown mount (humanoid-urdf camera0, the camera SLAM
   uses), which the run after v3 is rendered for: its colour stream as the bridge's `camera/head`, the head on its seat.
 - **Placement:** stand the robot with the table's edge 0.36-0.37 m ahead of the pelvis for v1-v3 (nearer, the standing
   fingertips rest on the table), the objects as in the table above; v4 is trained for 0.34-0.44 m (pick) and
-  0.34-0.40 m (push), ±15 cm aside and ±15 deg.
+  0.34-0.40 m (push), ±15 cm aside and ±15 deg. Tape marks for v9's pick, the middle of its training: the pelvis 37 cm
+  from the table's edge and square to it; the bottle 51 cm ahead and 22 cm right; the basket's middle 62 cm ahead and
+  8 cm left, turned 10 deg to the right (`ood.py`, `at_tape`). The bottle no further ahead than 52 cm.
 - **SONIC bundle:** `gear-sonic-v1.1`, latent space `sonic.nvidia.com/v1.1`. The tokens are that decoder's; the low-latency bundle has another space.
 - **Server:** run the checkpoint with `vla/serve.py --model-path CKPT` (in Isaac-GR00T's venv) on a GPU reachable from
   the robot: Isaac-GR00T's server, which crops the head camera's image as the training images were (the checkpoint's
   `vla_image.json`; the bridge keeps sending the whole 640 x 400). v1-v3 have no crop and also run with
   `run_gr00t_server.py --embodiment-tag UNITREE_G1_SONIC`. A checkpoint with a `vla_image.json` must not: it would see
   the whole image.
+- **Server on Sky:** `vla/sky/serve.sky.yaml` (an L4 in Frankfurt) serves v9 on the node's own 127.0.0.1:5555 and keeps
+  each call's image, state and answer. GR00T's server has no encryption and no login, so the robot reaches it through
+  its own SSH tunnel, and registers `tcp://127.0.0.1:5555` (the bridge and the robot API run on the host's network).
+- **Image as a JPEG:** the bridge sends each image uncompressed (768 kB) and drops answers that take longer than 0.8 s.
+  `robot_relay.py` runs on the robot between the bridge (port 5555) and the tunnel (5556) and sends a JPEG. Measured
+  from a laptop on the lab's 2.4 GHz Wi-Fi to the L4 in Frankfurt, 2026-12-17: 439 ms (median) and 15 of 100 calls too
+  late without it, 222 ms and 4 of 150 with it; 137 ms of either is the server's.
 - **Registration:** register it as a `gr00t/v1` task policy and start it with RUN_TASK_POLICY over the running SONIC operation.

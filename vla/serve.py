@@ -2,7 +2,7 @@
 640 x 400) cropped as the training images were, then GR00T. Use it instead of gr00t/eval/run_gr00t_server.py, in the
 Isaac-GR00T venv; the crop is the checkpoint's vla_image.json (written by finetune.sh from policy_image.py). A checkpoint
 without one (v1-v3, ZED images) is served as it is. The hand targets are clamped inside the joints' limits (hand_limits.py:
-the bridge refuses a hand's whole frame for one value past them).
+the bridge refuses a hand's whole frame for one value past them). An image robot_relay.py sent as a JPEG is unpacked.
 
 --record DIR keeps what every call brought and what it answered, for a look at a run on the robot afterwards: the image
 as the bridge sent it (NNNNNN.jpg) and the joint state, the instruction, the tokens and the hand targets (NNNNNN.npz).
@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hand_limits  # noqa: E402
 import numpy as np  # noqa: E402
+import robot_relay  # noqa: E402
 from policy_image import crop  # noqa: E402
 
 
@@ -84,8 +85,10 @@ def main() -> None:
     a = p.parse_args()
     from gr00t.data.embodiment_tags import EmbodimentTag
     from gr00t.policy.gr00t_policy import Gr00tPolicy
-    from gr00t.policy.server_client import PolicyServer
+    from gr00t.policy.server_client import MsgSerializer, PolicyServer
 
+    decode = MsgSerializer._decode_custom
+    MsgSerializer._decode_custom = staticmethod(lambda obj: decode(robot_relay.unpack(obj)))
     policy = Gr00tPolicy(embodiment_tag=EmbodimentTag.resolve(a.embodiment_tag), model_path=a.model_path,
                          device=a.device, strict=True)
     sp = Path(a.model_path) / "vla_image.json"
