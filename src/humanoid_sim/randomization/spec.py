@@ -8,6 +8,10 @@ A :class:`ParamSpec` draws one plant parameter per env for a selection of joints
   taken by axis); a plain pair applies to every axis;
 * ``op``: how a draw combines with the current value: ``scale`` (×), ``add`` (+) or ``set`` (=). Specs apply in
   order, so ``body_mass`` can be scaled on every body and then get a payload added on one;
+* ``cohort`` and ``cohort_share``: the spec applies to a fixed part of the envs only, the cohort of that name:
+  ``round(cohort_share * E)`` envs drawn once, from the plant's seed and the name, so every spec of one cohort hits the same
+  envs at every draw (a second kind of plant beside the first, e.g. rigid ankles in a third of the envs). The other envs
+  keep what the specs before it gave them;
 * level: a curriculum level in [0, 1] shrinks every draw toward its identity (1 for ``scale``, 0 for ``add``,
   the centre of the distribution for ``set``): ``draw(level) = identity + level · (draw − identity)``;
   ``levels: false`` opts a spec out.
@@ -135,6 +139,8 @@ class ParamSpec:
     per_target: bool = True  # one draw per selected target, or one shared by all of an env's targets
     quantum: float | None = None  # SI spacing for discrete_uniform, inclusive endpoints
     buckets: int | None = None  # sample a shared material table, then assign a bucket per target
+    cohort: str | None = None  # the cohort's name: the spec applies to its envs only; None: to every env
+    cohort_share: float | None = None  # the cohort's share of the envs, in [0, 1]; with ``cohort``
 
     def __post_init__(self):
         if self.param not in PARAMS:
@@ -179,6 +185,10 @@ class ParamSpec:
                 raise ValueError(f"{self.param}: range low {lo} > high {hi}")
             if self.dist == "log_uniform" and lo <= 0:
                 raise ValueError(f"{self.param}: log_uniform needs a positive range")
+        if (self.cohort is None) != (self.cohort_share is None):
+            raise ValueError(f"{self.param}: cohort and cohort_share go together")
+        if self.cohort_share is not None and not 0.0 <= self.cohort_share <= 1.0:
+            raise ValueError(f"{self.param}: cohort_share {self.cohort_share} is not in [0, 1]")
         re.compile(self.select)
 
     def _pair(self, pair) -> tuple[float, float]:

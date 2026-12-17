@@ -208,3 +208,31 @@ def test_per_axis_log_uniform_and_quantum_are_checked_per_pair():
     with pytest.raises(ValueError, match="whole number"):
         ParamSpec.from_dict({"param": "body_com", "dist": "discrete_uniform", "quantum": 0.01, "op": "set",
                              "range": [[0, 0.1], [0, 0.015], [0, 0.1]]})
+
+
+def test_a_cohort_holds_the_same_envs_for_every_spec_and_draw():
+    base = [{"param": "joint_armature", "dist": "uniform", "range": [0.8, 1.2], "op": "scale"},
+            {"param": "latency", "dist": "uniform", "range": [0.010, 0.020], "op": "set"}]
+    stiff = {"dist": "uniform", "op": "set", "levels": False, "cohort": "rigid", "cohort_share": 0.35}
+    specs = [*base, {"param": "joint_armature", "joints": "knee", "range": [7.0, 7.0], **stiff},
+             {"param": "latency", "range": [0.5, 0.5], **stiff}]
+    plain = Randomizer(parse_specs(base), _nominal(100), NAMES, num_envs=100, seed=3)
+    r = Randomizer(parse_specs(specs), _nominal(100), NAMES, num_envs=100, seed=3)
+    member = r.cohorts["rigid"]
+    assert int(member.sum()) == 35 and plain.cohorts == {}
+    for _ in range(3):  # the startup parameter and the reset one, at every reset
+        assert torch.equal(r.values["joint_armature"][:, 1] == 7.0, member)
+        assert torch.equal((r.values["latency"] == 0.5).all(1), member)
+        assert not (r.values["joint_armature"][:, 0] == 7.0).any()
+        r.draw_reset(torch.arange(100))
+    # the envs outside keep the draws of a run without the cohort
+    assert torch.equal(r.startup_values["joint_armature"][~member], plain.startup_values["joint_armature"][~member])
+    again = Randomizer(parse_specs(specs), _nominal(100), NAMES, num_envs=100, seed=3)
+    assert torch.equal(again.cohorts["rigid"], member)
+    for share, count in ((0.0, 0), (1.0, 100)):
+        s = parse_specs([{"param": "latency", "range": [0.5, 0.5], **stiff, "cohort_share": share}])
+        assert int(Randomizer(s, _nominal(100), NAMES, num_envs=100).cohorts["rigid"].sum()) == count
+    with pytest.raises(ValueError, match="two shares"):
+        Randomizer(parse_specs([specs[2], {**specs[3], "cohort_share": 0.5}]), _nominal(), NAMES, num_envs=64)
+    with pytest.raises(ValueError, match="go together"):
+        ParamSpec(param="latency", dist="uniform", range=(0.0, 1.0), op="set", cohort="rigid")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+import zlib
 
 import torch
 
@@ -37,11 +38,27 @@ class Randomizer:
             if tuple(self.nominal[spec.param].shape) != want:
                 raise ValueError(f"{spec.param}: nominal shape {tuple(self.nominal[spec.param].shape)} != {want}")
             self._cols.append(torch.tensor(cols, device=self.device))
+        self.cohorts = self._draw_cohorts(seed)
         self.generator = torch.Generator(device=self.device).manual_seed(seed)
         self.level = float(level)
         self.startup_values: dict[str, torch.Tensor] = {}
         self.values: dict[str, torch.Tensor] = {}
         self.draw_startup()
+
+    def _draw_cohorts(self, seed: int) -> dict[str, torch.Tensor]:
+        """Each cohort's envs, ``[E]`` bool by name: ``round(share * E)`` of them. Drawn on the CPU with a generator of its own,
+        so the membership does not depend on the device and the other draws do not depend on the cohorts."""
+        shares: dict[str, float] = {}
+        for spec in self.specs:
+            if spec.cohort is not None and shares.setdefault(spec.cohort, spec.cohort_share) != spec.cohort_share:
+                raise ValueError(f"cohort {spec.cohort!r} has two shares: {shares[spec.cohort]} and {spec.cohort_share}")
+        out = {}
+        for name, share in shares.items():
+            generator = torch.Generator().manual_seed((int(seed) << 32) ^ zlib.crc32(name.encode()))
+            member = torch.zeros(self.num_envs, dtype=torch.bool)
+            member[torch.randperm(self.num_envs, generator=generator)[:round(share * self.num_envs)]] = True
+            out[name] = member.to(self.device)
+        return out
 
     @property
     def physics_params(self) -> list[str]:
@@ -91,6 +108,9 @@ class Randomizer:
             new = current + x
         else:
             new = x.to(current.dtype).clone()
+        if spec.cohort is not None:
+            member = self.cohorts[spec.cohort][env_ids]
+            new = torch.where(member.reshape(-1, *(1,) * (new.dim() - 1)), new, current.to(new.dtype))
         rows = env_ids.unsqueeze(1)
         value[rows, cols.unsqueeze(0)] = new.to(value.dtype)
 
