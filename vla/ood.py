@@ -80,7 +80,7 @@ for _k, (_unit, _values, _what) in PLACES.items():
 # (400 draws: the pelvis 0.37 m from the table's edge, the thermos 0.51 m ahead and 0.22 m right of it, the basket's
 # middle 0.62 m ahead and 0.08 m left, turned 10 deg to the right), placed by eye.
 CONDITIONS["at_tape"] = dict(about="the robot and the things at the middle of the training episodes, placed by eye", place=dict(
-    robot_back=-3.0, robot_left=3.0, thermos_left=-2.0, basket_far=1.0, basket_turn=-10.0))
+    robot_back=-4.3, robot_left=3.0, basket_far=1.0, basket_turn=-10.0))
 
 
 def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 200):

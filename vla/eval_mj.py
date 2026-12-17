@@ -239,7 +239,6 @@ def main() -> None:
                                  for j in hand_q})
 
         runtime.reset(state(0))
-        client.reset(5.0)
         hist = []
         hand_plan = {}
         refused = {s: 0 for s in SIDES}  # hand frames the bridge would not send
@@ -275,6 +274,9 @@ def main() -> None:
             if tick < idle_ticks:
                 pass
             elif (tick - idle_ticks) % call_every == 0:
+                if tick == idle_ticks:  # the task starts; serve.py takes a reset within 3 s of a call for a reconnection
+                    time.sleep(3.1)
+                    client.reset(5.0)
                 k_img = max(tick - args.image_delay_ticks, 0)
                 img = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
                                   task=args.task, head_deg=args.head_deg))

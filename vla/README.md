@@ -292,9 +292,29 @@ Checkpoints, datasets, episodes and evaluations: `s3://ethrc-g1-sim-artifacts-e7
   uses), which the run after v3 is rendered for: its colour stream as the bridge's `camera/head`, the head on its seat.
 - **Placement:** stand the robot with the table's edge 0.36-0.37 m ahead of the pelvis for v1-v3 (nearer, the standing
   fingertips rest on the table), the objects as in the table above; v4 is trained for 0.34-0.44 m (pick) and
-  0.34-0.40 m (push), ±15 cm aside and ±15 deg. Tape marks for v9's pick, the middle of its training: the pelvis 37 cm
-  from the table's edge and square to it; the bottle 51 cm ahead and 22 cm right; the basket's middle 62 cm ahead and
-  8 cm left, turned 10 deg to the right (`ood.py`, `at_tape`). The bottle no further ahead than 52 cm.
+  0.34-0.40 m (push), ±15 cm aside and ±15 deg. Tape marks for v9's pick (`ood.py`, `at_tape`): the toes of the
+  idling robot 24 cm from the table's edge (the pelvis 35-36 cm) and square to it; the bottle 14 cm in from the edge and
+  20 cm to the robot's right; the basket's middle 25 cm in and 8 cm to the left, turned 10 deg clockwise. Nearer the
+  table is better than further: over 100 picks (2026-12-17), 60 of 71 with the pelvis under 38 cm from the edge, 13 of 29
+  further away.
+- **Start:** on the robot a task starts from SONIC's idle stand (legs nearly straight, torso 6 deg forward, arms hanging);
+  the demonstrations start from its default pose. From the idle stand v9 picked the bottle 11 times in 72. `serve.py`
+  therefore answers the first 3 s of each task with `assets/entry_tokens.npy` (`entry_tokens.py`), which move the robot
+  to the demonstrations' stand, and then lets GR00T go on (results below).
+- **Latency:** 240 ms from image to frames works, 480 ms does not (results below). Keep the round trip under 300 ms.
+- **Results as the robot runs it (2026-12-17, MuJoCo at 5 ms, physics and look randomized, pushes off, 18 s for the policy;
+  from SONIC's idle stand, image through `robot_relay.py` as a JPEG, hand frames past a limit refused; no falls):**
+
+  | Pick, v9 | Image to frames | In the basket |
+  |---|---|---|
+  | no entry, things 37 cm marks | 160-320 ms | 11 / 72 |
+  | entry, 37 cm marks | 240 ms | 29 / 40 |
+  | entry, 37 cm marks | 320 ms | 14 / 20 |
+  | entry, 37 cm marks | 480 ms | 1 / 20 |
+  | entry, the marks above (35.5 cm) | 240 ms | 29 / 35 |
+  | entry, v9's own wide draws | 240 ms | 13 / 20 |
+  | started in the demonstrations' stand, 37 cm marks | 240 ms | 17 / 20 |
+  | push the basket 6+ cm left, entry | 240 ms | 14 / 20 |
 - **SONIC bundle:** `gear-sonic-v1.1`, latent space `sonic.nvidia.com/v1.1`. The tokens are that decoder's; the low-latency bundle has another space.
 - **Server:** run the checkpoint with `vla/serve.py --model-path CKPT` (in Isaac-GR00T's venv) on a GPU reachable from
   the robot: Isaac-GR00T's server, which crops the head camera's image as the training images were (the checkpoint's
