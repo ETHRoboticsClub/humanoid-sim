@@ -1,0 +1,54 @@
+# The VLA's GR00T server for a run on the robot: serve.py on a checkpoint from S3, on the node's loopback only. The robot
+# reaches it through an SSH tunnel to the node (README, Deploying). Every call's image, joint state and answer is kept and
+# copied to S3 while it runs.
+#   sky launch -y -d -c vla-serve -i 10 --down --secret HF_TOKEN="$(cat ~/.cache/huggingface/token)" vla/sky/serve.sky.yaml
+# It is up when the job's log says "Server ready" (sky logs vla-serve); after HOLD_S it ends and the node goes down.
+name: vla-serve
+workdir: .
+
+resources:
+  infra: aws/eu-central-1  # Frankfurt, the AWS region nearest the lab: a call carries a 768 kB image
+  accelerators: {L4:1, A10G:1, L40S:1}
+  cpus: 4+
+  memory: 32+
+  disk_size: 150
+  use_spot: false  # a spot node can be taken away in the middle of a pick
+
+secrets:
+  HF_TOKEN: null
+
+envs:
+  CKPT: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/2026-12-13/v9/ckpt/v9
+  CALLS: s3://ethrc-g1-sim-artifacts-e7b63a50/runs/vla-thermos/robot
+  PORT: "5555"
+  HOLD_S: "14400"
+
+run: |
+  set -uo pipefail
+  unset CUDA_VISIBLE_DEVICES
+  export PATH="$HOME/.local/bin:$PATH" PYTHONUNBUFFERED=1
+  nvidia-smi --query-gpu=name,memory.total --format=csv
+  command -v uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh > /dev/null
+  for i in 1 2 3 4 5; do
+    sudo apt-get update -q > /dev/null && sudo apt-get install -yq --no-install-recommends ffmpeg python3-venv git-lfs \
+      > /dev/null && break
+    sleep 30
+  done
+  [ -x "$HOME/awsv/bin/aws" ] || { python3 -m venv "$HOME/awsv" && "$HOME/awsv/bin/pip" install -q awscli; }
+  mkdir -p "$HOME/ckpt" && "$HOME/awsv/bin/aws" s3 sync --only-show-errors --exclude "checkpoint-*" "$CKPT" "$HOME/ckpt" &
+  # GR00T asks the Hub about its gated backbone at every load: the node needs the HF login
+  mkdir -p "$HOME/.cache/huggingface" && (umask 077; printf %s "$HF_TOKEN" > "$HOME/.cache/huggingface/token")
+  G=$HOME/Isaac-GR00T
+  [ -d "$G/.git" ] || git clone -q https://github.com/NVIDIA/Isaac-GR00T.git "$G"
+  git -C "$G" checkout -q 708617f  # the commit Controls' GR00T wire is written against
+  cd "$G" && git lfs install --local > /dev/null && git lfs pull && uv sync --python 3.12 2>&1 | tail -1
+  uv run hf download nvidia/Cosmos-Reason2-2B > /dev/null 2>&1 || echo "the backbone's download FAILED"
+  wait
+  ls "$HOME/ckpt"
+  RUN=$(date -u +%Y-%m-%dT%H%M)
+  mkdir -p "$HOME/calls/$RUN"
+  (while sleep 30; do "$HOME/awsv/bin/aws" s3 sync --only-show-errors "$HOME/calls" "$CALLS"; done) &
+  timeout "$HOLD_S" uv run python "$HOME/sky_workdir/vla/serve.py" --model-path "$HOME/ckpt" --host 127.0.0.1 \
+    --port "$PORT" --record "$HOME/calls/$RUN"
+  kill %1 %2 2> /dev/null
+  "$HOME/awsv/bin/aws" s3 sync --only-show-errors "$HOME/calls" "$CALLS"

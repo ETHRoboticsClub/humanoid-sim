@@ -2,7 +2,8 @@
 observation packed by Controls' GR00T wire (ethrc_gr00t_wire: its embodiment table and client, as the decoupled-inference
 bridge sends it), the ZED image from render_server.py (an image several ticks old, as the ZED's latency), a call every
 0.4 s (2.5 Hz, the bridge's default), the reply's frames that came due during the call dropped, the motion tokens
-streamed into SONIC's latent input (LatentInput, gear-sonic-v1.1) and the hand targets to the Dex3 drives. Physics as
+streamed into SONIC's latent input (LatentInput, gear-sonic-v1.1) and the hand targets to the Dex3 drives, but a hand's
+frame with a value past its joint's limit refused whole, as the bridge does (hand_limits.py). Physics as
 gen_mj.py (Controls' MuJoCo G1, 5 ms), with the same draw of stance, objects and their physics, from other seeds.
 
     python vla/eval_mj.py --task pick --episodes 20 --seed 9000 --server tcp://127.0.0.1:5550 --out OUT [--video 4]
@@ -55,6 +56,7 @@ def main() -> None:
     p.add_argument("--start", choices=("defaults", "planner"), default="defaults",
                    help="how SONIC holds the robot before the policy starts: its default pose as a still reference (as "
                         "gen_mj.py's episodes start), or the planner's idle stand (as the robot stands before a task)")
+    p.add_argument("--idle-seconds", type=float, default=1.5, help="how long SONIC stands before the policy's first call")
     p.add_argument("--ood", default="none", help="an out-of-distribution check (ood.CONDITIONS)")
     p.add_argument("--policy-video", type=int, default=0,
                    help="episodes whose images as sent to the policy (2.5 Hz) are written as a video, the first also as a png")
@@ -92,8 +94,13 @@ def main() -> None:
     from kinematics import Urdf
     from plan import plan_episode
     from scene import _gap_m, draw_scene, thermos_spin_deg
+    import hand_limits
     import policy_image
     import ood
+
+    hand_lim = hand_limits.limits()
+    # the bridge calls at 2.5 Hz, but never before the last call came back
+    call_every = max(int(HZ / 2.5), args.latency_ticks)
 
     cond = ood.CONDITIONS[args.ood]
     args.head_deg = cond.get("head_deg", args.head_deg)
@@ -235,10 +242,11 @@ def main() -> None:
         client.reset(5.0)
         hist = []
         hand_plan = {}
+        refused = {s: 0 for s in SIDES}  # hand frames the bridge would not send
         seq, tick = 0, 0
         frames_ego, frames_obs, frames_pol = [], [], []
         n_ticks = int(args.seconds * HZ)
-        idle_ticks = int(1.5 * HZ)
+        idle_ticks = int(args.idle_seconds * HZ)
         calls, call_s = 0, 0.0
         last_img = None
         for tick in range(n_ticks + idle_ticks):
@@ -266,7 +274,7 @@ def main() -> None:
                         runtime._reinitialize_heading = True
             if tick < idle_ticks:
                 pass
-            elif (tick - idle_ticks) % int(HZ / 2.5) == 0:
+            elif (tick - idle_ticks) % call_every == 0:
                 k_img = max(tick - args.image_delay_ticks, 0)
                 img = render(dict(bodies=hist[k_img][0], body_names=body_names, objects=hist[k_img][1], rfr=rfr,
                                   task=args.task, head_deg=args.head_deg))
@@ -311,7 +319,7 @@ def main() -> None:
                         hand_plan[(side, tick + i)] = vals[i]
             if tick >= idle_ticks and ep < args.video and (tick - idle_ticks) % VIDEO_EVERY == 0:
                 # the head camera and the scene at 25 fps, real time; what the policy's crop leaves out darkened
-                if (tick - idle_ticks) % int(HZ / 2.5) == 0:
+                if (tick - idle_ticks) % call_every == 0:
                     f_ = np.array(img, dtype=np.uint8, copy=True)
                 else:
                     k_img = max(tick - args.image_delay_ticks, 0)
@@ -322,9 +330,13 @@ def main() -> None:
                                               task=args.task, head_deg=args.head_deg, observer=True)))
             for s in SIDES:
                 v = hand_plan.get((s, tick))
-                if v is not None:
-                    for c, j in enumerate(HANDS[s]):
-                        fingers[j] = float(v[c])
+                if v is None:
+                    continue
+                if hand_limits.outside(v, hand_lim[f"{s}_hand_joints"]):  # the hand stays at its last target
+                    refused[s] += 1
+                    continue
+                for c, j in enumerate(HANDS[s]):
+                    fingers[j] = float(v[c])
             tg = runtime.step(state(t_ns), t_ns)
             if tg is not None:
                 target = np.array([tg[n] for n in names])
@@ -366,7 +378,7 @@ def main() -> None:
         detail.update(zed_clearance_m={k: round(v, 3) for k, v in clear.items() if v < 9.0}, too_close_to_zed=too_close)
         edge_x = cfg["table"]["center_xy_m"][0] - cfg["table"]["half_xy_m"][0]
         r = dict(episode=ep, task=args.task, ood=args.ood, prompt=prompt, success=ok, fell=fell, calls=calls,
-                 mean_call_s=round(call_s / max(calls, 1), 3), seconds_wall=round(time.time() - t0, 1),
+                 mean_call_s=round(call_s / max(calls, 1), 3), hand_frames_refused=refused, seconds_wall=round(time.time() - t0, 1),
                  pelvis_to_edge_m=round(float(edge_x - rfr[0, 3]), 3), stance_yaw_deg=round(math.degrees(yaw), 1), **where,
                  **detail)
         results.append(r)
@@ -387,7 +399,7 @@ def main() -> None:
             w = imageio.get_writer(out / f"eval_{args.task}_{ep:03d}_policy.mp4", fps=HZ / VIDEO_EVERY, codec="libx264",
                                    macro_block_size=8)
             for f_ in frames_pol:  # each image held until the next call's, real time
-                for _ in range(round(HZ / 2.5 / VIDEO_EVERY)):
+                for _ in range(round(call_every / VIDEO_EVERY)):
                     w.append_data(policy_image.shade_outside(f_))
             w.close()
     ok = sum(r["success"] for r in results)
