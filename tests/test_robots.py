@@ -28,8 +28,9 @@ def _described(root, **keys):
     urdf = root / "robot" / "robot_description" / "urdf" / "robot.urdf"
     urdf.parent.mkdir(parents=True)
     urdf.write_bytes(b'<robot name="x"/>')
-    table = {"schema": "ethrc-actuators/v1", "urdf": "urdf/robot.urdf", **keys}
-    (root / "robot" / "actuators.yaml").write_text(yaml.safe_dump(table))
+    table = {"urdf": "urdf/robot.urdf", **keys}
+    manifest = dict(apiVersion="description.ethrobotics.ch/v1", kind="Actuators", metadata=dict(name="t"), spec=table)
+    (root / "robot" / "actuators.yaml").write_text(yaml.safe_dump(manifest))
     return Description.load("robot", root)
 
 
@@ -166,7 +167,7 @@ def test_the_v1_and_the_g1_start_a_session_standing():
 def test_the_g1_home_pose_is_its_profiles_preset():
     desc = Description.load("g1_29dof_with_hand_rev_1_0")
     preset_id = load_profile(desc.robot)["poses"]["home"]["preset"]
-    presets = yaml.safe_load((desc.robot_dir / "position-presets.yaml").read_text())["presets"]
+    presets = yaml.safe_load((desc.robot_dir / "position-presets.yaml").read_text())["spec"]["presets"]
     positions = next(p for p in presets if p["preset_id"] == preset_id)["positions_rad"]
     home = home_pose(desc, load_profile(desc.robot))
     assert home == {n: pytest.approx(float(positions.get(n, 0.0))) for n in desc.joints}  # unlisted joints at zero

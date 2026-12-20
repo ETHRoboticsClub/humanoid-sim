@@ -16,7 +16,7 @@ ROBOT = "g1_29dof_with_hand_rev_1_0"
 
 
 def _hands_file(desc: Description) -> dict:
-    return yaml.safe_load((desc.robot_dir / "unitree-hands.yaml").read_text())
+    return yaml.safe_load((desc.robot_dir / "unitree-hands.yaml").read_text())["spec"]
 
 
 def _urdf_limits(desc: Description) -> dict[str, dict[str, float]]:
