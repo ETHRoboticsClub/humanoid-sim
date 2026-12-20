@@ -394,11 +394,19 @@ def build_asset(desc, profile: dict, out_root: Path, *, force=False, base_joints
     # assembly (a body and the bodies welded to it) becomes one hull on the assembly's root body, as the URDF path's
     # per_body does. Against the ground the hull of the union reaches as far as the separate hulls did; between
     # bodies it fills the gaps between parts, and it gives the solver one shape pair per pair of bodies.
+    # model.drop_merged_source_colliders (per_body only): the delivered collision meshes the hulls replace are deactivated
+    # rather than kept as disabled shapes. Same contacts and masses (the hulls are built from the source stage, masses are
+    # authored); a delivery with many small meshes (fasteners) otherwise carries each as a shape in every simulated world.
+    drop = hulls == "per_body" and profile["model"].get("drop_merged_source_colliders", False)
+    if not isinstance(drop, bool):
+        raise ValueError("drop_merged_source_colliders must be a boolean")
     merged = {}
     for body, prims in colliders.items():
         for prim in prims:
             target = stage.GetPrimAtPath(mapped(prim))
-            if hulls == "per_body" or body in silent:
+            if drop and str(prim.GetPath()) not in replaced:
+                target.SetActive(False)
+            elif hulls == "per_body" or body in silent:
                 UsdPhysics.CollisionAPI(target).CreateCollisionEnabledAttr(False)
             elif prim.IsA(UsdGeom.Mesh) and str(prim.GetPath()) not in replaced:
                 UsdPhysics.MeshCollisionAPI.Apply(target).CreateApproximationAttr("convexHull")

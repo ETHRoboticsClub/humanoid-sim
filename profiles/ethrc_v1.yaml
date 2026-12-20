@@ -35,6 +35,9 @@ model:
   # Hand joints are welded above: shapes within each resulting rigid assembly
   # must not generate self-contacts between its non-adjacent component bodies.
   exclude_fixed_cluster_contacts: true
+  # The delivery has 781 collision meshes, mostly fasteners. The per_body hulls replace them; kept as disabled shapes they
+  # exhaust host memory at 4096 worlds.
+  drop_merged_source_colliders: true
   # Convex hulls fill the interlocking housings across these compound joints.
   # Exclude their internal assembly contacts, retaining contacts with other bodies.
   # All lie within self_collision_hops; listed so per_mesh hulls stay filtered too.
@@ -42,8 +45,8 @@ model:
     # Waist axial rotation + lateral bending.
     - [base_link, hej90_hip_abduction_1]
     # Ankle universal joints (the delivered CAD body names are not side labels).
-    - [bottom_universal_joint_l_1, universal_joint_connector_l_1]
-    - [WB71803_Kugelzapfen_WB71802_C16_ST_1, universal_joint_connector_l_Mirror_1]
+    - [Ben_foot_1, Configuration_1_1_2]
+    - [Ben_foot_2, Configuration_1_1]
     # Hip flexion + abduction housings.
     - [hej90_hip_abduction_1, hej90_leg_abduction_l_1]
     - [hej90_hip_abduction_1, hej90_leg_abduction_r_1]

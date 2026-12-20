@@ -98,7 +98,7 @@ The [standing offset](glossary.md#standing-offset) `standing_offset_rad` is the 
 
 A joint's `position_limit` is in standing-relative radians. `Description.calibration_travel(name)` turns it into the simulated range in URDF radians: both bounds plus the standing offset, then replaced on either side by `mechanical_stop_calibration_rad` where a stop is recorded (none is, at present). A stop that lies inside the position limit raises, since the limit could never be reached. This is the rule of Controls' `ethrc_ssot/joint_travel.py`. humanoid-sim applies the travel the description gives and adds no stop of its own. The knee's upper bound is +0.05 rad, just past straight.
 
-The ankle hinges have no limit of their own. Each crank's `position_limit` under `drives:` is its physical stop (device frame, zero at the linkage neutral, which sits at the hinge angles `ankle_model.semantic_neutral_rad`: pitch -0.329 rad), and the ankle's only limit; a hinge's simulated travel is the axis hull of the poses those stops allow, from humanoid-urdf's `ankle_model` (`AnkleModel.bounds`, through `Description.ankle_model`). The hull is a box around a non-rectangular set: the solver's hinge limits let through some poses near its corners that a crank stop would block.
+The ankle hinges have no limit of their own. Each crank's `position_limit` under `drives:` is its physical stop (device frame, zero at the linkage neutral, which sits at the hinge angles `ankle_model.semantic_neutral_rad`: pitch 0, the CAD pose with the sole flat), and the ankle's only limit; a hinge's simulated travel is the axis hull of the poses those stops allow, from humanoid-urdf's `ankle_model` (`AnkleModel.bounds`, through `Description.ankle_model`). The hull is a box around a non-rectangular set: the solver's hinge limits let through some poses near its corners that a crank stop would block.
 
 ### Base frame and forward direction
 
@@ -195,14 +195,14 @@ A *body* is a link that no fixed joint merges into a parent: the root and the ch
 | Body | Joint above it | Self-collision set |
 |---|---|---|
 | `base_link` (carries the IMU) | none, it is the root | `trunk` |
-| `hip_rotation_1` | `torso_axial_rotation` | `trunk` |
+| `hip_torso_connector_1` | `torso_axial_rotation` | `trunk` |
 | `hej90_hip_abduction_1` | `torso_lateral_bending` | `trunk` |
 | `leg_flexion_abduction_connector_l_1`, `..._r_1` | `hip_flexion_l`, `hip_flexion_r` | `leg_l`, `leg_r` |
 | `hej90_leg_abduction_l_1`, `..._r_1` | `hip_abduction_l`, `hip_abduction_r` | `leg_l`, `leg_r` |
-| `hej90_knee_l_1`, `hej90_knee_l_Mirror_1` | `hip_internal_rotation_l`, `hip_internal_rotation_r` | `leg_l`, `leg_r` |
-| `universal_joint_connector_l_Mirror_1`, `universal_joint_connector_l_1` | `knee_flexion_l`, `knee_flexion_r` | `leg_l`, `leg_r` |
-| `universal_joint_cross_l_Mirror_1`, `universal_joint_cross_l_1` | `ankle_dorsiflexion_l`, `ankle_dorsiflexion_r` | `leg_l`, `leg_r` |
-| `WB71803_Kugelzapfen_WB71802_C16_ST_1`, `bottom_universal_joint_l_1` (feet, with the sole boxes) | `ankle_inversion_l`, `ankle_inversion_r` | `leg_l`, `leg_r` |
+| `new_lower_leg_Mirror_1`, `new_lower_leg_1` | `hip_internal_rotation_l`, `hip_internal_rotation_r` | `leg_l`, `leg_r` |
+| `Configuration_1_1`, `Configuration_1_1_2` | `knee_flexion_l`, `knee_flexion_r` | `leg_l`, `leg_r` |
+| `BEN_JOINT_ANKLE_2`, `BEN_JOINT_ANKLE_1` | `ankle_dorsiflexion_l`, `ankle_dorsiflexion_r` | `leg_l`, `leg_r` |
+| `Ben_foot_2`, `Ben_foot_1` (feet, with the sole boxes) | `ankle_inversion_l`, `ankle_inversion_r` | `leg_l`, `leg_r` |
 | `shoulder_connector_l_1`, `..._r_1` | `shoulder_flexion_l`, `shoulder_flexion_r` | `arm_l`, `arm_r` |
 | `shoulder_arm_connector_l_1`, `..._r_1` | `shoulder_abduction_l`, `shoulder_abduction_r` | `arm_l`, `arm_r` |
 | `hej50_arm_rotation_l_1`, `..._r_1` | `shoulder_internal_rotation_l`, `shoulder_internal_rotation_r` | `arm_l`, `arm_r` |

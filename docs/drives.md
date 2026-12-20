@@ -11,7 +11,7 @@ The robot has 22 drives. Eighteen are 1:1 drives: the drive output turns one joi
 | HEJ90-48-140 | `maxonHEJ90M1`, `M2`, `L1` to `L4`, `R1` to `R4` (10) | torso_lateral_bending, torso_axial_rotation, hip_flexion, hip_abduction, hip_internal_rotation, knee_flexion | 140 Nm | 10.4 rad/s | 4096 counts/rev |
 | HEJ70-48-50 | `maxonHEJ70AL1`, `AR1`, `AL2`, `AR2` (4) | shoulder_flexion, shoulder_abduction | 50 Nm | 22 rad/s | 16384 counts/rev |
 | HEJ50-48-30 | `maxonHEJ50AL3`, `AR3`, `AL4`, `AR4` (4) | shoulder_internal_rotation, elbow_flexion | 30 Nm | 21 rad/s | 16384 counts/rev |
-| HEJ50-48-30 | `maxonHEJ50L_ANK1`, `L_ANK2`, `R_ANK1`, `R_ANK2` (4) | ankle_dorsiflexion and ankle_inversion, through the cranks | 30 Nm | 21 rad/s | 16384 counts/rev |
+| HEJ70-48-50 | `maxonHEJ50L_ANK1`, `L_ANK2`, `R_ANK1`, `R_ANK2` (4; the names predate the drives) | ankle_dorsiflexion and ankle_inversion, through the cranks | 50 Nm | 22 rad/s | 16384 counts/rev |
 
 Drive facts (family, sign, gains, torque-speed curves, ankle geometry) come from `third_party/humanoid-urdf/ethrc_v1/actuators.yaml` through `Description` in `src/humanoid_sim/model/description.py`. Encoder resolution is in `profiles/ethrc_v1.yaml` under `devices.encoders`. Every `[E, D]` tensor (envs by drives) uses the description's drive order, the 18 1:1 drives in joint order and then the four cranks; `PlantCore.map.drive_names` lists it.
 
@@ -40,14 +40,14 @@ The physical [drive-output frame](glossary.md#drive-frame) is what a drive measu
 | 1:1 | `q_drive = sign · q_URDF` | `sign · q̇` | `τ_joint = sign · τ_drive` |
 | Ankle crank | crank angle relative to the linkage neutral | `J q̇` | `τ_hinges = Jᵀ τ_cranks` |
 
-`sign` is the joint's `sign` (±1) in actuators.yaml. Positions are in rad, velocities in rad/s, torques in Nm at the drive output. The crank's zero (linkage neutral) is the drive's calibration zero; the ankle hinges are then at `ankle_model.semantic_neutral_rad` (pitch -0.329 rad, roll 0), not at URDF zero. Some readings at the [home pose](glossary.md#home-pose), which is URDF zero:
+`sign` is the joint's `sign` (±1) in actuators.yaml. Positions are in rad, velocities in rad/s, torques in Nm at the drive output. The crank's zero (linkage neutral) is the drive's calibration zero; the ankle hinges are then at `ankle_model.semantic_neutral_rad`, URDF zero. Some readings at the [home pose](glossary.md#home-pose), which is URDF zero:
 
 | Drive | Joint(s) | sign | URDF angle at home (rad) | Drive reading (rad) |
 |---|---|---|---|---|
 | `maxonHEJ90L4` | knee_flexion_l | -1 | 0.0 | 0.0 |
 | `maxonHEJ90R4` | knee_flexion_r | +1 | 0.0 | 0.0 |
-| `maxonHEJ50L_ANK1` | ankle_dorsiflexion_l, ankle_inversion_l | crank | 0.0, 0.0 | -0.3317 |
-| `maxonHEJ50L_ANK2` | ankle_dorsiflexion_l, ankle_inversion_l | crank | 0.0, 0.0 | 0.3310 |
+| `maxonHEJ50L_ANK1` | ankle_dorsiflexion_l, ankle_inversion_l | crank | 0.0, 0.0 | 0.0 |
+| `maxonHEJ50L_ANK2` | ankle_dorsiflexion_l, ankle_inversion_l | crank | 0.0, 0.0 | 0.0 |
 
 To compute them (CPU, no physics backend needed):
 
@@ -267,7 +267,7 @@ Isaac Lab's articulation has a joint PD inside the solver. MJWarp's `rk4`, the p
 | HEJ90 joints | 197.4 | 12.6 |
 | HEJ70 shoulders | 100 | 5 |
 | HEJ50 arm joints | 22.1 | 1.41 |
-| Ankle hinges (from 22.1 Nm/rad and 1.41 Nm·s/rad per crank) | 47 to 50 | 3.0 to 3.2 |
+| Ankle hinges (from 44.2 Nm/rad and 2.81 Nm·s/rad per crank) | 110 (roll), 167 (pitch) | 7.0, 10.6 |
 
 Every other force law (the drive's own gains, the envelope and cap, arrival blending, external torque) is realized by moving the solver's position target, with its velocity target at 0 (`shaped_position_target` in `src/humanoid_sim/devices/shaping.py`, called from `PlantCore.pre_physics`):
 

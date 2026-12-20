@@ -141,8 +141,8 @@ def crank_stops(desc: Description, urdf: PreparedUrdf | None = None) -> list[Cra
     """The four stops of each ankle linkage (left first; upper crank then lower, lower bound then upper): sites in
     the description URDF's body frames, rod lengths and limit sides from ``actuators.yaml`` ``ankle_model``.
 
-    ankle_model's linkage frame has its origin at the universal joint's centre, pitch about +Y and roll about the
-    pitched +X, and turns the foot by ``Ry(p) Rx(r)`` at kinematic angles ``(p, r) = sign (q - neutral)``. In the
+    ankle_model's linkage frame has its origin on the pitch axis, pitch about +Y and roll about the pitched +X
+    through (0, 0, ``roll_offset_m``), and turns the foot by ``Ry(p) Rx(r)`` at kinematic angles ``(p, r) = sign (q - neutral)``. In the
     shank body frame at the linkage neutral its +Y is ``sign_pitch`` times the pitch axis and its +X ``sign_roll``
     times the roll axis, so ``R(+Y, p) = R(pitch axis, q - neutral)`` and likewise for roll."""
     if urdf is None:
@@ -156,23 +156,25 @@ def crank_stops(desc: Description, urdf: PreparedUrdf | None = None) -> list[Cra
         # The pose the geometry is given at: the linkage neutral, or for a native description the USD's joint zero.
         native = desc.usd_path is not None
         neutral = np.zeros(2) if native else np.asarray(desc.ankle_neutral(lk.side), dtype=np.float64)
-        # Both hinge axes in the shank frame at the neutral, and where they meet.
+        # Both hinge axes in the shank frame at the neutral, and their closest points.
         rot_p = chain.pitch_frame[:3, :3]
         axis_p = rot_p @ chain.pitch_axis
         middle = chain.pitch_frame @ _rotation(chain.pitch_axis, neutral[0]) @ chain.roll_frame
         axis_r = middle[:3, :3] @ chain.roll_axis
         a, b = _closest_points(chain.pitch_frame[:3, 3], axis_p, middle[:3, 3], axis_r)
-        if np.linalg.norm(a - b) > AXES_MEET_TOLERANCE_M:
-            raise ValueError(f"ankle {lk.side}: the hinge axes pass {np.linalg.norm(a - b):.2e} m apart")
         if abs(axis_p @ axis_r) > AXES_PERPENDICULAR_TOLERANCE:
             raise ValueError(f"ankle {lk.side}: the hinge axes are not perpendicular ({axis_p @ axis_r:.2e})")
-        centre = 0.5 * (a + b)
         y = sign[0] * axis_p
         x = sign[1] * axis_r
         frame = np.column_stack([x, y, np.cross(x, y)])  # linkage frame → shank frame
+        geometry = desc.ankle_geometry(lk.side)
+        offset = float(geometry.get("roll_offset_m", 0.0)) * frame[:, 2]
+        if np.linalg.norm(b - a - offset) > AXES_MEET_TOLERANCE_M:
+            raise ValueError(f"ankle {lk.side}: the hinge axes pass {np.linalg.norm(b - a):.2e} m apart, not as the "
+                             f"linkage's roll_offset_m {np.linalg.norm(offset):.2e} says")
+        centre = 0.5 * (a + b - offset)
         foot_at_neutral = chain.foot_in_shank(*neutral)
         to_foot = np.linalg.inv(foot_at_neutral)
-        geometry = desc.ankle_geometry(lk.side)
         for crank, drive in (("upper", lk.upper), ("lower", lk.lower)):
             g = crank_geometry(geometry[crank])
             ball_shank = centre + frame @ g.p_anchor0

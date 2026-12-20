@@ -10,13 +10,11 @@ from humanoid_sim.transmissions.ankle import AnkleTransmission
 
 RNG = np.random.default_rng(0)
 UNIT = RNG.uniform(-1.0, 1.0, size=(1024, 2))
-# The V1 and its new-legs variant, whose roll axis passes the pitch axis at a distance (ankle_model schema v6).
-ROBOTS = ("ethrc_v1", "ethrc_v1_newlegs")
 
 
-@pytest.fixture(scope="module", params=ROBOTS)
-def desc(request):
-    return Description.load(request.param)
+@pytest.fixture(scope="module")
+def desc():
+    return Description.load("ethrc_v1")
 
 
 def poses(desc, side, n=256):
@@ -70,8 +68,6 @@ def test_joints_from_cranks_inverts(desc, side):
     assert torch.allclose(back, q, atol=1e-10)
 
 
-def test_the_new_legs_roll_axis_passes_below_the_pitch_axis():
-    # The variant the parametrized tests cover really has the offset (else they would test nothing new).
-    desc = Description.load("ethrc_v1_newlegs")
+def test_the_roll_axis_passes_below_the_pitch_axis(desc):
     for side in ("l", "r"):
-        assert abs(desc.ankle_transmission(side).roll_offset) > 1e-3
+        assert desc.ankle_transmission(side).roll_offset > 1e-3

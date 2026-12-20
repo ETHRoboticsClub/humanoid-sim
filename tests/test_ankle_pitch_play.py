@@ -76,8 +76,11 @@ def test_the_shares_scale_each_modes_stiffness_and_the_play_stays_in_the_pitch(d
         spring = jac @ q
         tau = _foot_torque(jac, spring, _targets(jac, spring, 0.002, share))
         edge = max(-0.002, min(0.002, pitch))
-        assert float(tau[0]) == pytest.approx(float(-share[0] * stiffness[0, 0] * (pitch - edge)), rel=0.02, abs=0.05)
-        assert float(tau[1]) == pytest.approx(float(-share[1] * stiffness[1, 1] * roll), rel=0.02, abs=0.05)
+        # The linkage couples the modes a little: each mode's torque also carries the other's deflection.
+        coupling = [abs(float(stiffness[0, 1])) * abs(d) for d in (roll, pitch - edge)]
+        assert float(tau[0]) == pytest.approx(float(-share[0] * stiffness[0, 0] * (pitch - edge)), rel=0.02,
+                                              abs=0.05 + coupling[0])
+        assert float(tau[1]) == pytest.approx(float(-share[1] * stiffness[1, 1] * roll), rel=0.02, abs=0.05 + coupling[1])
 
 
 def test_the_target_looks_ahead_and_a_share_of_one_is_the_pitch_gap_alone(desc):
@@ -159,8 +162,9 @@ def test_the_stiffness_shares_follow_the_wanted_foot_stiffness_over_the_springs(
     target = p._targets[0, ids].double() * signs
     spring = (jac @ torch.tensor([0.02, 0.01], dtype=torch.float64))
     tau = -300.0 * (jac.T @ (spring - target))
-    assert float(tau[0]) == pytest.approx(-76.0 * 0.02, rel=0.02)  # the foot's pitch stiffness as wanted
-    assert float(tau[1]) == pytest.approx(-455.0 * 0.01, rel=0.02)  # and its roll's
+    coupling = 300.0 * abs(float((jac.T @ jac)[0, 1]))  # the linkage's own, small
+    assert float(tau[0]) == pytest.approx(-76.0 * 0.02, rel=0.02, abs=coupling * 0.01)  # the foot's pitch stiffness as wanted
+    assert float(tau[1]) == pytest.approx(-455.0 * 0.01, rel=0.02, abs=coupling * 0.02)  # and its roll's
 
 
 def test_the_drive_reports_the_link_for_the_give_and_its_own_side_for_the_cranks(desc):
