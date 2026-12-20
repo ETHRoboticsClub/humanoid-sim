@@ -11,13 +11,13 @@ def test_family_torque_ratings_and_optional_standing_offset(tmp_path):
     entry = dict(family="motor", region="body", sign=1, velocity=4,
                  baseline_stiffness=10, baseline_damping=1)
     document = dict(
-        schema="ethrc-actuators/v1", urdf="robot.urdf",
+        urdf="robot.urdf",
         families={"motor": dict(effort=23, effort_nominal=7, armature=.01, damping=.1, friction=.2)},
         joints={"inherited": entry, "override": dict(entry, effort=13, effort_nominal=5, standing_offset_rad=.3)},
         drives={"crank": dict(entry, crank="upper", joints=["inherited", "override"], position_limit=[-.4, .5])},
     )
     path = package.parent / "actuators.yaml"
-    path.write_text(yaml.safe_dump(document))
+    path.write_text(yaml.safe_dump(dict(apiVersion="description.ethrobotics.ch/v1", kind="Actuators", metadata=dict(name="t"), spec=document)))
     desc = Description.load("fixture", tmp_path)
     assert desc.joints["inherited"].effort_peak == desc.drives["inherited"].effort_peak == 23
     assert desc.drives["inherited"].effort_nominal == desc.drives["crank"].effort_nominal == 7
@@ -28,5 +28,5 @@ def test_family_torque_ratings_and_optional_standing_offset(tmp_path):
     assert desc.joints["override"].standing_offset_rad == .3
     assert "effort" not in desc.table["joints"]["inherited"]
     del document["families"]["motor"]["effort_nominal"]
-    path.write_text(yaml.safe_dump(document))
+    path.write_text(yaml.safe_dump(dict(apiVersion="description.ethrobotics.ch/v1", kind="Actuators", metadata=dict(name="t"), spec=document)))
     assert Description.load("fixture", tmp_path).drives["inherited"].effort_nominal is None

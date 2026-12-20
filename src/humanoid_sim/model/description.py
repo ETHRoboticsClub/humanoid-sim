@@ -27,13 +27,11 @@ import yaml
 
 from humanoid_sim.transmissions.ankle import AnkleTransmission, mirror_right
 
-ACTUATORS_SCHEMA = "ethrc-actuators/v1"
-
-PRESETS_SCHEMA = "ethrc-position-presets/v1"
+# humanoid-urdf's sidecars are manifests (Controls' ethrc_ssot/description.py): apiVersion, kind, metadata, spec.
+API_VERSION = "description.ethrobotics.ch/v1"
 
 # The Unitree hands a description declares, beside its actuators.yaml (Controls' ethrc_ssot/unitree_hands.py): each
 # hand's motors as its hand driver addresses them (HandCmd_ slots), not body drives.
-HANDS_SCHEMA = "ethrc-unitree-hands/v1"
 HANDS_FILE = "unitree-hands.yaml"
 # What the profile's model.unitree_hands.mode does with them: welds them at zero with every other joint actuators.yaml
 # does not list, or drives each hand motor as a 1:1 drive.
@@ -48,9 +46,21 @@ def robots(root: Path | None = None) -> list[str]:
     return sorted(d.name for d in found if _commanded(d / "actuators.yaml"))
 
 
+def sidecar(path: Path, kind: str) -> dict:
+    """The spec of a description sidecar, checked to be a ``kind`` manifest."""
+    document = yaml.safe_load(path.read_text())
+    if not isinstance(document, dict) or set(document) != {"apiVersion", "kind", "metadata", "spec"}:
+        raise ValueError(f"{path}: not a description manifest (apiVersion, kind, metadata, spec)")
+    if (document["apiVersion"], document["kind"]) != (API_VERSION, kind):
+        raise ValueError(f"{path}: {document['apiVersion']} {document['kind']} != {API_VERSION} {kind}")
+    if not isinstance(document["spec"], dict):
+        raise ValueError(f"{path}: spec is not a mapping")
+    return document["spec"]
+
+
 def _commanded(actuators: Path) -> bool:
     """Whether any joint has a command address: an EtherCAT device, a LowCmd slot or a coupled drive."""
-    document = yaml.safe_load(actuators.read_text())
+    document = sidecar(actuators, "Actuators")
     if document.get("drives"):
         return True
     return any("device" in j or "motor_index" in j for j in document.get("joints", {}).values())
@@ -134,9 +144,7 @@ class Description:
         self.actuators_path = self.robot_dir / "actuators.yaml"
         if not self.actuators_path.is_file():
             raise ValueError(f"unknown robot {robot!r}; known: {robots(root)}")
-        self.table = yaml.safe_load(self.actuators_path.read_text())
-        if self.table.get("schema") != ACTUATORS_SCHEMA:
-            raise ValueError(f"{self.actuators_path}: schema {self.table.get('schema')!r} != {ACTUATORS_SCHEMA}")
+        self.table = sidecar(self.actuators_path, "Actuators")
         rel = self.table["urdf"]
         packages = [d for d in sorted(self.robot_dir.iterdir()) if d.is_dir() and (d / rel).is_file()]
         if len(packages) != 1:
@@ -203,9 +211,7 @@ class Description:
         path = self.robot_dir / HANDS_FILE
         if not path.is_file():
             return {}
-        data = yaml.safe_load(path.read_text())
-        if data.get("schema") != HANDS_SCHEMA:
-            raise ValueError(f"{path}: schema {data.get('schema')!r} != {HANDS_SCHEMA}")
+        data = sidecar(path, "UnitreeHands")
         return {side: UnitreeHand(side=side, model=str(hand["model"]), joints=tuple(hand["motors"]),
                                   neutral_rad=float(data["neutral_rad"]), stiffness=float(data["kp_nm_per_rad"]),
                                   damping=float(data["kd_nm_s_per_rad"]))
@@ -333,9 +339,7 @@ class Description:
         """URDF joint positions (rad) of a named preset in the robot's ``position-presets.yaml``; joints the preset
         does not list stay at zero (its ``base: zero``)."""
         path = self.robot_dir / "position-presets.yaml"
-        data = yaml.safe_load(path.read_text())
-        if data.get("schema") != PRESETS_SCHEMA:
-            raise ValueError(f"{path}: schema {data.get('schema')!r} != {PRESETS_SCHEMA}")
+        data = sidecar(path, "PositionPresets")
         preset = next((p for p in data["presets"] if p["preset_id"] == preset_id), None)
         if preset is None:
             raise ValueError(f"{path} has no preset {preset_id!r}")

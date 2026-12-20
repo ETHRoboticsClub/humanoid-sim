@@ -70,7 +70,7 @@ Nothing in the code names a robot. What differs between them comes from the desc
 
 ### Adding a robot
 
-1. Add the robot to humanoid-urdf in its own directory: an `actuators.yaml` (schema `ethrc-actuators/v1`) whose `urdf:` names the URDF inside its ament package, every actuated joint with its limits, sign, family and gains, the families with their `torque_speed` curves, and an `imu_joint` in the URDF. Facts this repo needs and the description lacks go there, not into this repo.
+1. Add the robot to humanoid-urdf in its own directory: an `actuators.yaml` (an `Actuators` manifest of `description.ethrobotics.ch/v1`) whose `spec.urdf` names the URDF inside its ament package, every actuated joint with its limits, sign, family and gains, the families with their `torque_speed` curves, and an `imu_joint` in the URDF. Facts this repo needs and the description lacks go there, not into this repo.
 2. Write `profiles/<robot>.yaml` with `schema` and `robot`, and whatever differs from `profiles/defaults.yaml`: usually `poses.home` and `model.sole`, and `physics.self_collision` if the URDF's collision shapes of neighbouring links overlap at rest.
 3. Build the asset (`humanoid-sim --robot <robot> build-asset`) and run `tests/test_robots.py`, which now includes the robot.
 4. For the runtime, the client converts the robot's device commands into the segment's SI drive demands ([runtime.md](runtime.md#demands)); [controls-integration.md](controls-integration.md) shows Controls' two peers.
@@ -83,7 +83,7 @@ Nothing in the code names a robot. What differs between them comes from the desc
 
 | File (under `ethrc_v1/`) | What humanoid-sim takes from it |
 |---|---|
-| `actuators.yaml` | Joint and drive inventory, signs, standing offsets, position limits, passive joint parameters, drive families, baseline drive gains, ankle linkage geometry. Its `schema` must be `ethrc-actuators/v1`; anything else raises. |
+| `actuators.yaml` | Joint and drive inventory, signs, standing offsets, position limits, passive joint parameters, drive families, baseline drive gains, ankle linkage geometry. It must be an `Actuators` manifest (`apiVersion: description.ethrobotics.ch/v1`); anything else raises. `position-presets.yaml` and `unitree-hands.yaml` are `PositionPresets` and `UnitreeHands` manifests. |
 | `v1_description/urdf/URDF_6.urdf` | The URDF that `actuators.yaml` names in its `urdf:` key, and the one the profile selects (`model.urdf`) and the asset is built from: 60.15 kg, with the ORCA hands fixed at zero. Also read for the description digest, the IMU mount (`Description.imu_mount`, the URDF's `imu_joint`) and the mirror map. |
 | `v1_description/urdf/URDF_6_orca_hands.urdf` | The same robot with the 34 hand joints movable. Welding them, as Controls' `--fixed-orca-hands` does, gives `URDF_6.urdf`. |
 | `v1_description/meshes/` | Visual and collision meshes (STL), referenced as `package://v1_description/meshes/...`. |

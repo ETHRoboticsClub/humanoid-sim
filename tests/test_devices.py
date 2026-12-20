@@ -222,9 +222,10 @@ def test_dynamic_friction_from_the_description(tmp_path):
     root = Description.default_root()
     shutil.copytree(root / "ethrc_v1", tmp_path / "ethrc_v1", symlinks=True)
     path = tmp_path / "ethrc_v1" / "actuators.yaml"
-    table = yaml.safe_load(path.read_text())
+    manifest = yaml.safe_load(path.read_text())
+    table = manifest["spec"]
     table["joints"]["elbow_flexion_l"]["dynamic_friction"] = 0.004
-    path.write_text(yaml.safe_dump(table))
+    path.write_text(yaml.safe_dump(manifest))
     desc = Description.load("ethrc_v1", tmp_path)
     assert desc.joints["elbow_flexion_l"].dynamic_friction == 0.004
     assert desc.joints["elbow_flexion_r"].dynamic_friction == desc.joints["elbow_flexion_r"].friction
@@ -232,6 +233,6 @@ def test_dynamic_friction_from_the_description(tmp_path):
     i = list(desc.joints).index("elbow_flexion_l")
     assert plant.friction_relief[0, i].item() == pytest.approx(desc.joints["elbow_flexion_l"].friction - 0.004)
     table["joints"]["elbow_flexion_l"]["dynamic_friction"] = 1.0  # above the static friction
-    path.write_text(yaml.safe_dump(table))
+    path.write_text(yaml.safe_dump(manifest))
     with pytest.raises(ValueError, match="dynamic_friction"):
         _ = Description.load("ethrc_v1", tmp_path).joints
