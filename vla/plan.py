@@ -561,6 +561,113 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     return Plan(True, "", t, body, hand, info, judge, tools, ik, rest)
 
 
+# The lift (12-21, the basket gone missing): the pick's grasp, the thermos lifted off the table, held, set down again about
+# where it stood and let go, the open hand back out to the right and home. Its foot goes up `lift` m, is held there
+# hold_s, and comes down to set_dz over the table (a few millimetres: SONIC's tracking would otherwise press it into the
+# top) up to set_off from where it stood.
+LIFT = dict(lift=(0.10, 0.16), hold_s=(0.4, 0.9), set_off=(0.0, 0.03), set_dz=0.008)
+LIFT_SET_MAX_M = 0.06  # a lift is kept when the thermos stands within this of where it stood, upright, let go
+
+
+def plan_lift(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
+    o = {**PICK, **LIFT, **(opts or {})}
+    th = objs["thermos"]
+    grip = Grip(point_in_palm=(o["palm_x"] + rng.uniform(-0.005, 0.005), o["palm_y"] + rng.uniform(0.0, 0.003), 0.0),
+                yaw_rad=-0.3 + rng.uniform(-0.1, 0.1), pitch_rad=rng.uniform(*o["pitch"]),
+                height_m=o["height"] + rng.uniform(-0.01, 0.01), approach_m=o["approach"],
+                lift_m=rng.uniform(*o["lift"]))
+    R = grip_rotation(grip)
+    base = th[:3, 3]
+    off_palm = -R[:, 1] * o["seat"]
+    delta = np.zeros(3)
+    if o["wobble_m"] > 0 and rng.random() < o["wobble_p"]:
+        a, r = rng.uniform(0.0, 2 * math.pi), o["wobble_m"] * rng.uniform(0.4, 1.0)
+        delta = np.array([r * math.cos(a), r * math.sin(a), 0.0])
+
+    def wob(s):
+        return delta * (1.0 - quintic(float(np.clip((s - 0.1) / 0.35, 0.0, 1.0))))
+    a_, r_ = rng.uniform(0.0, 2 * math.pi), rng.uniform(*o["set_off"])
+    down = base + np.array([r_ * math.cos(a_), r_ * math.sin(a_), 0.0])
+    up_dz, set_dz = grip.lift_m, o["set_dz"]
+    above = base + delta + off_palm + np.array([0.0, 0.0, grip.height_m + grip.approach_m])
+    retreat_to = down + np.array([-0.02, -0.08, 0.0])  # as the pick's: out to the right, off the palm's side
+
+    def tool(p, dz):
+        return transform(R, p + np.array([0.0, 0.0, grip.height_m + dz]) - TRACK_BIAS)
+
+    def tool_at(name, s):
+        if name == "__first__":
+            return transform(R, above)
+        if name in ("settle", "reach", "home"):
+            return None
+        if name == "descend":
+            return tool(base + wob(s) + off_palm, grip.approach_m * (1 - s))
+        if name == "close":
+            return tool(base + off_palm * (1.0 - quintic(min(s / 0.5, 1.0))), 0.0)
+        if name == "squeeze":
+            return tool(base, 0.0)
+        if name == "lift":  # straight up
+            return tool(base, up_dz * s)
+        if name == "hold":  # held up, drifting over to where it goes down
+            return tool(base + (down - base) * s, up_dz)
+        if name == "lower":
+            return tool(down, up_dz + (set_dz - up_dz) * s)
+        if name == "open":
+            return tool(down, set_dz)
+        if name == "retreat":
+            return tool(down + (retreat_to - down) * s, set_dz + 0.05 * s)
+        raise KeyError(name)
+
+    ho, hc = np.array(HAND_OPEN), np.array(o["closed"])
+
+    def hand_at(name, s):
+        if name == "settle":
+            return ho * s
+        if name in ("reach", "descend", "retreat"):
+            return ho
+        if name == "close":
+            return ho + (hc - ho) * s
+        if name in ("squeeze", "lift", "hold", "lower"):
+            return hc
+        if name == "open":
+            return hc + (ho - hc) * s
+        return ho * (1 - s)
+
+    sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
+    phases = [("settle", RELAX_S), ("reach", sp(1.4, 1.8)), ("descend", sp(1.2, 1.5)),
+              ("close", o["close_s"]), ("squeeze", o["squeeze_s"]), ("lift", sp(1.0, 1.4)), ("hold", sp(*o["hold_s"])),
+              ("lower", sp(1.1, 1.5)), ("open", 0.6), ("retreat", 0.6), ("home", sp(1.4, 1.8))]
+    t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip,
+                                                        check=bool(o.get("check")),
+                                                        chains=(("reach", "descend"), ("retreat", "home")),
+                                                        boxes=_boxes(objs, cfg))
+    if worst[0] > 0.015 or worst[1] > 0.15:
+        return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]}")
+    if o.get("check"):
+        return Plan(True, "plan check")
+
+    def judge(final, placed, z_min):
+        if z_min < 0.55:
+            return False, "fell"
+        p, p0 = final["thermos"], placed["thermos"][:3, 3]
+        if _quat_R(p[3:])[2, 2] < math.cos(math.radians(10)):
+            return False, "thermos not upright"
+        if abs(p[2] - p0[2]) > 0.015:
+            return False, f"thermos {p[2] - p0[2]:+.3f} m off the table's height"
+        d = float(np.linalg.norm(p[:2] - p0[:2]))
+        if d > LIFT_SET_MAX_M:
+            return False, f"thermos set down {d:.3f} m away"
+        return True, f"set down {d:.3f} m from where it stood"
+
+    info = dict(grip=dict(point_in_palm=list(grip.point_in_palm), yaw_rad=round(grip.yaw_rad, 3),
+                          pitch_rad=round(grip.pitch_rad, 3), height_m=round(grip.height_m, 3), lift_m=round(grip.lift_m, 3),
+                          seat_m=o["seat"]),
+                ik_error=[round(worst[0], 4), round(worst[1], 3)], phases=[(a, round(b, 2)) for a, b in phases],
+                routes=worst[3], thermos_pelvis=np.round(base, 3).tolist(), down_pelvis=np.round(down, 3).tolist(),
+                wobble_m=np.round(delta, 3).tolist(), opts={k: v for k, v in o.items() if k in (opts or {})}, tags=tags)
+    return Plan(True, "", t, body, hand, info, judge, tools, ik, rest)
+
+
 def _quat_R(q):
     w, x, y, z = q
     return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
@@ -674,7 +781,7 @@ PUSH_ALONG = (0.55, 0.8)
 PUSH_H = (0.08, 0.11)
 PUSH_LEAN = 0.30  # rad: the push's cap on the waist's pitch
 
-PLANS = {"pick": plan_pick, "push_basket": plan_push_basket}
+PLANS = {"pick": plan_pick, "push_basket": plan_push_basket, "lift": plan_lift}
 
 
 def plan_episode(task, urdf, home, objs, cfg, rng, names, opts=None) -> Plan:

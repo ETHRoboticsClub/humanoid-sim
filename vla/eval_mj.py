@@ -35,7 +35,7 @@ SIDES = ("left", "right")
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--task", choices=("pick", "push_basket"), default="pick")
+    p.add_argument("--task", choices=("pick", "push_basket", "lift"), default="pick")
     p.add_argument("--contact", choices=("pyramidal", "elliptic"), default="elliptic", help="as gen_mj.py")
     p.add_argument("--impratio", type=float, default=10.0)
     p.add_argument("--episodes", type=int, default=10)
@@ -122,6 +122,12 @@ def main() -> None:
     scene = Scene(HERE / "assets")
     T_tc = torso_to_camera(HERE / "assets" / "g1.urdf", math.radians(args.head_deg))
     cfg = scene.cfg
+    # a box in the basket's place (ood.py's box conditions): its walls in the physics, its outline where it is put down and
+    # in the check; the scene's draw stays the basket's, so the scenes stay the plain evaluation's
+    cfg_box = cfg
+    stand_in = cond.get("look", {}).get("basket_as") or {}
+    if stand_in.get("kind") == "box":
+        cfg_box, scene.pieces["basket"] = ood.box_geometry(cfg, stand_in["size"])
     plan_urdf = Urdf(HERE / "assets" / "g1.urdf")
     stand = np.eye(4)
     stand[2, 3] = 0.764  # gen_mj.STAND_BASE_H
@@ -161,7 +167,10 @@ def main() -> None:
         task = cfg["tasks"][args.task]
         yaw, off, rfr, room_xy, poses, _ = draw_scene(cfg, args.task, rng, None if args.walk else feasible, args.walk)
         if "place" in cond:  # drawn all the same, so the physics, instruction and look stay the plain evaluation's
-            yaw, rfr, room_xy, poses = ood.place_scene(cfg, cond["place"], np.random.default_rng([args.seed, ep, 1]))
+            yaw, rfr, room_xy, poses = ood.place_scene(cfg_box, cond["place"], np.random.default_rng([args.seed, ep, 1]))
+            if args.task == "lift":  # the thermos at its mark, no basket
+                room_xy.pop("basket", None)
+                poses.pop("basket", None)
         where = dict(reachable=bool(feasible(rfr, poses, np.random.default_rng([args.seed, ep, 2]))),
                      pelvis_side_m=round(float(rfr[1, 3] - cfg["tasks"][args.task]["pelvis_xy_m"][1]), 3))
         robot_from_room = np.linalg.inv(rfr)
@@ -170,7 +179,7 @@ def main() -> None:
             where[f"{n}_xy_robot_m"] = T[:2, 3].round(3).tolist()
             where[f"{n}_yaw_robot_deg"] = round(math.degrees(math.atan2(T[1, 0], T[0, 0])), 1)
         if {"thermos", "basket"} <= placed.keys():
-            where["gap_m"] = round(float(_gap_m(cfg, room_xy)), 3)
+            where["gap_m"] = round(float(_gap_m(cfg_box, room_xy)), 3)
         physics = {f"{n}_mass": float(rng.uniform(*cfg["objects"][n]["mass_range_kg"])) for n in placed}
         physics.update({f"{n}_friction": float(rng.uniform(*cfg["objects"][n]["friction_range"])) for n in placed})
         prompt = str(rng.choice(PROMPTS[args.task]))
@@ -362,12 +371,27 @@ def main() -> None:
                            [2 * (x_ * y_ + w_ * z_), 1 - 2 * (x_ * x_ + z_ * z_), 2 * (y_ * z_ - w_ * x_)],
                            [2 * (x_ * z_ - w_ * y_), 2 * (y_ * z_ + w_ * x_), 1 - 2 * (x_ * x_ + y_ * y_)]])
             loc = Rb.T @ (th[:3] - b[:3])
-            rim = np.array(cfg["objects"]["basket"]["rim_corners_local"])
+            rim = np.array(cfg_box["objects"]["basket"]["rim_corners_local"])
             ok = bool(not fell and rim[:, 0].min() + 0.02 < loc[0] < rim[:, 0].max() - 0.02
-                      and rim[:, 1].min() + 0.02 < loc[1] < rim[:, 1].max() - 0.02 and th[2] - b[2] < 0.20)
+                      and rim[:, 1].min() + 0.02 < loc[1] < rim[:, 1].max() - 0.02
+                      and th[2] - b[2] < min(0.20, cfg_box["objects"]["basket"]["rim_m"]))
             moved = float(np.linalg.norm(th[:3] - placed["thermos"][:3, 3]))
             detail = dict(thermos_in_basket_local=loc.round(3).tolist(), thermos_moved_m=round(moved, 3),
                           thermos_lifted=bool(max(h[1]["thermos"][2] for h in hist) - placed["thermos"][2, 3] > 0.05))
+        elif args.task == "lift":  # up off the table, then back down upright about where it stood, and let go
+            th, p0 = final["thermos"], placed["thermos"][:3, 3]
+            rise = float(max(h[1]["thermos"][2] for h in hist) - p0[2])
+            w_, x_, y_, z_ = th[3:]
+            upright = 1 - 2 * (x_ * x_ + y_ * y_) > math.cos(math.radians(15))
+            held = False
+            for c in data.contact[:data.ncon]:
+                bs = {int(model.geom_bodyid[c.geom1]), int(model.geom_bodyid[c.geom2])}
+                if oid["thermos"] in bs and any(model.body(b_).name.startswith(("right_hand_", "right_wrist")) for b_ in bs):
+                    held = True
+            moved = float(np.linalg.norm(th[:2] - p0[:2]))
+            ok = bool(not fell and rise >= 0.06 and upright and abs(th[2] - p0[2]) < 0.02 and not held)
+            detail = dict(thermos_rise_m=round(rise, 3), thermos_lifted=rise > 0.05, thermos_upright=bool(upright),
+                          thermos_moved_m=round(moved, 3), thermos_dz_m=round(float(th[2] - p0[2]), 3), released=not held)
         else:
             b = final["basket"]
             d = b[:3] - placed["basket"][:3, 3]

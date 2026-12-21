@@ -1,8 +1,8 @@
 """Demonstrations for a G1 VLA (Isaac-GR00T unitree_g1_sonic) at the filmed hangar table: SONIC (Controls' Python
 runtime, onnxruntime on the CPU) tracks scripted whole-body references on Controls' MuJoCo G1 (ethrc_sim UnitreePlant)
 at a 5 ms physics period, its Dex3 hands driven at the robot's hand gains, the table, the wall and the task's objects as
-rigid bodies. Tasks: "pick" (the thermos into the basket, right hand) and "push_basket" (the empty basket pushed to the
-left, right palm).
+rigid bodies. Tasks: "pick" (the thermos into the basket, right hand), "push_basket" (the empty basket pushed to the
+left, right palm) and "lift" (the thermos lifted and set down again where it stood, right hand; no basket).
 
 Everything is in the robot frame here: the pelvis starts over the origin facing +x. Each episode draws the robot's place
 at the table (the "stance": its offset and heading), the objects' places, the thermos' mass and friction and the hand's
@@ -37,7 +37,9 @@ HAND_KP, HAND_KD, HAND_TAU = 1.5, 0.2, 2.0  # unitree-hands.yaml's gains; Dex3-1
 PROMPTS = {"pick": ["put the blue bottle in the orange basket", "place the blue bottle into the basket",
                     "pick up the blue bottle and put it in the basket"],
            "push_basket": ["push the basket to the left", "slide the orange basket to the left",
-                           "move the empty basket to the left"]}
+                           "move the empty basket to the left"],
+           "lift": ["pick up the blue bottle and put it back down", "lift the blue bottle and set it down again",
+                    "lift the blue bottle up and put it back on the table"]}
 # The ZED (camera.py, the head pitched as set on the robot) must stay clear of the thermos and the hands: an episode that
 # brings either closer is refused, whatever its outcome.
 HEAD_DEG = 0.0  # the head on its measured seat (render.py --head-deg)
@@ -47,7 +49,9 @@ CLEAR_THERMOS_M, CLEAR_HAND_M = 0.20, 0.15
 # and tilts at most 25 degrees in the hand.
 SHOVE_MAX_M, TILT_HELD_MAX_DEG = 0.03, 25.0
 # what the right hand may touch in each task (gen_mj's clean-contact filter)
-TOUCH_OK = {"pick": "thermos", "push_basket": "basket"}
+TOUCH_OK = {"pick": "thermos", "push_basket": "basket", "lift": "thermos"}
+# a lift is kept when the thermos' foot rose this far (and the plan's lift less 4 cm)
+LIFT_MIN_M = 0.06
 
 
 def _tilt_deg(q) -> float:
@@ -116,7 +120,7 @@ class Scene:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--task", choices=("pick", "push_basket"), default="pick")
+    p.add_argument("--task", choices=("pick", "push_basket", "lift"), default="pick")
     p.add_argument("--episodes", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", required=True)
@@ -525,12 +529,17 @@ def main() -> None:
             ti = list(placed).index("thermos")
             O = np.array([o[ti] for o in rec["objects"][len(rec_walk):]])
             clean["shove_m"] = round(float(np.linalg.norm(O[min(tags.index("lift"), len(O) - 1), :2] - O[0, :2])), 4)
-            held = [k for k, tg in enumerate(tags) if tg in ("lift", "carry", "lower") and k < len(O)]
+            held = [k for k, tg in enumerate(tags) if tg in ("lift", "hold", "carry", "lower") and k < len(O)]
             clean["tilt_held_deg"] = round(max((_tilt_deg(O[k, 3:]) for k in held), default=0.0), 1)
             if ok and clean["shove_m"] > SHOVE_MAX_M:
                 ok, why = False, f"thermos shoved {100 * clean['shove_m']:.1f} cm by the grasp"
             elif ok and clean["tilt_held_deg"] > TILT_HELD_MAX_DEG:
                 ok, why = False, f"thermos tilted {clean['tilt_held_deg']:.0f} deg in the hand"
+            if args.task == "lift":  # it must have come up off the table as planned
+                clean["rise_m"] = round(float(O[:, 2].max() - O[0, 2]), 4)
+                need = max(LIFT_MIN_M, plan.info["grip"]["lift_m"] - 0.04)
+                if ok and clean["rise_m"] < need:
+                    ok, why = False, f"thermos rose only {100 * clean['rise_m']:.1f} cm"
         clean["touch"] = {k_: [round(1000 * d_, 1), ph_] for k_, (d_, ph_) in touches.items()}
         if ok and touches:
             k_ = max(touches, key=lambda x: touches[x][0])

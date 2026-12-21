@@ -38,7 +38,7 @@ import camera_color  # noqa: E402
 
 D = ss.D
 OWNER = {n: i for i, n in enumerate(ss.NAMES)}
-TASK_OBJECTS = {"pick": ("thermos", "basket"), "push_basket": ("basket",)}
+TASK_OBJECTS = {"pick": ("thermos", "basket"), "push_basket": ("basket",), "lift": ("thermos",)}
 # The lab G1's head camera, the OAK-D W in the crown mount (SLAM's camera; camera.py): its colour imager at 640 x 400 as
 # Controls' depthai backend streams it (the 1280 x 800 mode resized), with the unit's factory calibration (serial
 # 19443010313B604800, humanoid-sim sensors/rigs.py): OpenCV's rational-polynomial lens, 127 deg across.

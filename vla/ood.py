@@ -96,6 +96,51 @@ for _name, _about, _as in (
                              look=dict(basket_as=_as))
 
 
+# Boxes of other sizes in the basket's place (12-21: "smaller, bigger, longer"), [along the basket's long side, across it,
+# height] m; the long side runs away from the robot. Unlike the stand-ins above these have their own walls in the physics
+# (box_geometry), and the check is the box's outline.
+BOXES = {
+    "box_basket_size": (0.42, 0.29, 0.22), "box_small": (0.30, 0.21, 0.15), "box_tiny": (0.20, 0.15, 0.10),
+    "box_big": (0.55, 0.38, 0.30), "box_long": (0.60, 0.25, 0.20), "box_tray": (0.42, 0.29, 0.08),
+    "box_tall": (0.42, 0.29, 0.35), "box_wide": (0.29, 0.42, 0.22),
+}
+for _name, _size in BOXES.items():
+    CONDITIONS[_name] = dict(about=f"at the tape marks, an open cardboard box {100 * _size[0]:.0f} x {100 * _size[1]:.0f} x "
+                             f"{100 * _size[2]:.0f} cm instead of the basket (its own walls)", place=dict(CONDITIONS["at_tape"]["place"]),
+                             look=dict(basket_as=dict(kind="box", rgb=CARDBOARD, size=_size)))
+
+
+def box_geometry(cfg: dict, size, wall_m: float = 0.005):
+    """(scene.json with the basket's outline and height those of an open box of size [x, y, height] m, the box's collision
+    pieces as gen_mj.Scene takes them: its floor and four walls, each 8 corners). The box stands on the basket's middle,
+    turned as its rim (render.py's ZedView.stand_in draws it there)."""
+    import copy
+
+    lx, ly, h = (float(v) for v in size)
+    o = cfg["objects"]["basket"]
+    rim = np.array(o["rim_corners_local"])
+    c = rim.mean(0)
+    yaw = math.atan2(*(rim[0] - rim[1])[::-1])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    corners = np.array([[lx / 2, ly / 2], [-lx / 2, ly / 2], [-lx / 2, -ly / 2], [lx / 2, -ly / 2]]) @ R.T + c
+
+    def slab(x0, x1, y0, y1, z0, z1):
+        p = np.array([[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)])
+        p[:, :2] = p[:, :2] @ R.T + c
+        return p
+
+    pieces = [slab(-lx / 2, lx / 2, -ly / 2, ly / 2, 0.0, wall_m)]
+    for s in (-1.0, 1.0):
+        pieces.append(slab(s * lx / 2 - (s > 0) * wall_m, s * lx / 2 + (s < 0) * wall_m, -ly / 2, ly / 2, 0.0, h))
+        pieces.append(slab(-lx / 2, lx / 2, s * ly / 2 - (s > 0) * wall_m, s * ly / 2 + (s < 0) * wall_m, 0.0, h))
+    out = copy.deepcopy(cfg)
+    ob = out["objects"]["basket"]
+    ob["rim_corners_local"] = corners.round(4).tolist()
+    ob["foot_corners_local"] = corners.round(4).tolist()
+    ob["rim_m"] = h
+    return out, {"points": np.concatenate(pieces), "counts": np.full(len(pieces), 8)}
+
+
 def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 200):
     """The pick's scene of a placement condition, as scene.draw_scene's: (the stance's yaw rad, room_from_robot [4x4],
     name -> (xy, yaw) in the room, name -> room pose [4x4])."""

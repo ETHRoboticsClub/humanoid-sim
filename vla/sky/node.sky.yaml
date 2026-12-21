@@ -17,6 +17,7 @@ secrets:
 
 envs:
   URDF_PIN: caf36916811c9f6fd84db9a549ad16d47a1b152d  # Controls master's and humanoid-sim's
+  CONTROLS_PIN: 94c2cb0ea0bd1c23a4ef7585969b5e1ac3fde1c9  # v9's data and evaluations (later masters moved ros2_ws/src)
   HOLD_S: "14400"
 
 setup: |
@@ -32,10 +33,11 @@ setup: |
     [ -d "$2/.git" ] || git clone -q "https://x-access-token:${GH_TOKEN}@github.com/ETHRoboticsClub/$1.git" "$2"
     git -C "$2" fetch -q origin && git -C "$2" checkout -q "${3:-origin/HEAD}"
   }
-  clone ETHRC-Humanoid-Controls "$HOME/controls" origin/master
+  clone ETHRC-Humanoid-Controls "$HOME/controls" "$CONTROLS_PIN"
   clone humanoid-urdf "$HOME/humanoid-urdf" "$URDF_PIN"
   clone ETHRC-Humanoid-WholeBodyControl "$HOME/wbc"
   [ -x "$HOME/venv/bin/python" ] || uv venv -q -p 3.12 "$HOME/venv"
+  [ -x "$HOME/awsv/bin/aws" ] || { python3 -m venv "$HOME/awsv" && "$HOME/awsv/bin/pip" install -q awscli; }
   uv pip install -q -p "$HOME/venv/bin/python" mujoco onnxruntime numpy scipy pyyaml imageio imageio-ffmpeg trimesh \
     opencv-python-headless msgpack msgpack-numpy pyzmq usd-core
   # Controls finds the description in its workspace; NVIDIA's SONIC bundles come from Hugging Face (install_sonic.py)
