@@ -108,7 +108,7 @@ On a GPU node set up by `sky/rtx.sky.yaml` (both images: the first build takes a
 
 ```bash
 sky launch -y -d -c hsim-rtx -i 30 --gpus L40S:1 sky/rtx.sky.yaml
-H=/data/hangar   # Controls' ros2_ws/src/sim/ethrc_sim/environments/hangar, mounted by the task
+H=/data/hangar   # Controls' src/sim/ethrc_sim/environments/hangar, mounted by the task
 sky exec hsim-rtx --env CMD="humanoid-sim --robot g1_29dof_with_hand_rev_1_0 build-asset && \
   humanoid-sim splat-usd $H/hangar_splat.ply outputs/rtx/hangar_splat.usdc --spawn -4.42 3.48 --half" sky/rtx.sky.yaml
 sky exec hsim-rtx --env CMD="python examples/rtx_sensors.py --sensors g1-cameras \

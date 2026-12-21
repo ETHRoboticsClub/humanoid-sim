@@ -15,7 +15,7 @@ and :class:`BagCapture` serves it through the same interface as :class:`~humanoi
 Times are the messages' own stamps (``source_stamp_ns``, ``header.stamp``: ROS time, integer ns), never the bag's
 receipt times. Message definitions come from the bag when it carries them (MCAP, and sqlite3 from ROS Iron on);
 otherwise from the copies in ``msgs/``. Keep them byte-identical to Controls
-``ros2_ws/src/contracts/msg_ethrc/msg`` when its wire contract changes.
+``src/contracts/msg_ethrc/msg`` when its wire contract changes.
 
 A bag has no ``complete`` flag or gantry declaration, so the reader checks what it can: every drive streams and
 the gains hold still and are applied (judged over the replayed span, on the drives asked for with ``drives``).

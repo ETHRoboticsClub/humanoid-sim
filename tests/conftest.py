@@ -139,7 +139,7 @@ def controls_cameras():
     root = os.environ.get("HUMANOID_SIM_CONTROLS")
     if not root:
         pytest.skip("HUMANOID_SIM_CONTROLS (a Controls checkout) not set")
-    package = Path(root) / "ros2_ws" / "src" / "drivers" / "ethrc_cameras"
+    package = Path(root) / "src" / "drivers" / "ethrc_cameras"
     if not (package / "ethrc_cameras" / "sim_feed.py").is_file():
         pytest.skip(f"no ethrc_cameras in {root}")
     sys.path.insert(0, str(package))

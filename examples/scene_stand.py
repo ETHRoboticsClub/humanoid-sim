@@ -1,7 +1,7 @@
 """A robot standing among a scene's static boxes, recorded to Rerun: for looking at a robot in a room such as Controls'
 hangar, drawn as its photo-textured scan or as its boxes.
 
-    H=<controls>/ros2_ws/src/sim/ethrc_sim/environments/hangar
+    H=<controls>/src/sim/ethrc_sim/environments/hangar
     python examples/scene_stand.py --scene $H/hangar_proxy.npz --spawn -4.42 3.48 \\
         --scan-mesh $H/hangar_visual.obj --scan-texture $H/hangar_visual.png --scan-floor-texture $H/hangar_floor.png \\
         --seconds 6 --rrd outputs/hangar_v1_scan.rrd

@@ -17,7 +17,7 @@ The file is an ``.npz``, in metres and radians, z up, the floor at z = 0:
 
 Other arrays in the file are ignored. A scan's textured mesh can come with the boxes (``scan``), for drawing only.
 
-Controls' hangar proxy (``ros2_ws/src/sim/ethrc_sim/environments/hangar/hangar_proxy.npz``) is such a file, and
+Controls' hangar proxy (``src/sim/ethrc_sim/environments/hangar/hangar_proxy.npz``) is such a file, and
 :meth:`StaticBoxes.load` places it as Controls' MuJoCo scene does (``ethrc_sim/environments.py`` @ 44353e2b):
 ``spawn`` is the scene point put at the world origin, where the robot starts (Controls' ``HANGAR_SPAWN``), and
 every box keeps its yaw about its own centre.
