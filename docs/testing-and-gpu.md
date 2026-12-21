@@ -94,7 +94,7 @@ humanoid-urdf must be at the same commit as in Controls. The `controls-pins` job
 
 | Submodule here | Path in Controls |
 |---|---|
-| `third_party/humanoid-urdf` | `ros2_ws/src/description/humanoid-urdf` |
+| `third_party/humanoid-urdf` | `src/description/humanoid-urdf` |
 
 The job reads two repository settings:
 
@@ -111,7 +111,7 @@ To compare the pins yourself:
 
 ```bash
 git ls-tree HEAD third_party/humanoid-urdf
-gh api "repos/ETHRoboticsClub/ETHRC-Humanoid-Controls/contents/ros2_ws/src/description/humanoid-urdf?ref=master" --jq .sha
+gh api "repos/ETHRoboticsClub/ETHRC-Humanoid-Controls/contents/src/description/humanoid-urdf?ref=master" --jq .sha
 ```
 
 To move the submodule to Controls' pin, check out that commit inside it and commit the new pointer:
