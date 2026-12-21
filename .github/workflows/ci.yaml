@@ -123,7 +123,7 @@ jobs:
               fail=1
             fi
           }
-          check third_party/humanoid-urdf src/description/humanoid-urdf
+          check third_party/humanoid-urdf src/descriptions
           exit $fail
 
   ci-ok:
