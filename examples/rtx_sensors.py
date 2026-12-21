@@ -3,7 +3,7 @@ g1-cameras`` the ZED Mini and D435i cameras that extra rig adds (``sensors/rigs.
 physics, published as Controls reads them and recorded to Rerun. Runs in the Isaac Sim image (docker/Dockerfile.kit)
 on an RTX GPU.
 
-    H=/data/hangar   # Controls' ros2_ws/src/sim/ethrc_sim/environments/hangar
+    H=/data/hangar   # Controls' src/sim/ethrc_sim/environments/hangar
     humanoid-sim splat-usd $H/hangar_splat.ply outputs/rtx/hangar_splat.usdc --spawn -4.42 3.48 --half
     python examples/rtx_sensors.py --sensors g1-cameras --scene $H/hangar_proxy.npz --spawn -4.42 3.48 \\
         --splat outputs/rtx/hangar_splat.usdc --scan-mesh $H/hangar_visual.obj \\

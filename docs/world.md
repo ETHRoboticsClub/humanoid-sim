@@ -151,7 +151,7 @@ The checks are in `tests/test_mesh_terrain.py` (construction runs on any machine
 
 A room enters the scene as static boxes fitted to its walls and furniture. They stand on the flat ground, which stays the walking surface. A scan's triangle mesh is not collided here (see [Triangle-mesh terrain](#triangle-mesh-terrain) for what mesh collision does and does not do), but boxes collide like any convex shape, on both solvers. The code is in `src/humanoid_sim/world/boxes.py`.
 
-Controls' hangar is such a room. Its MuJoCo simulation stands the robot among 470 boxes fitted to a scan of the ETHRC hangar: 82 wall slabs and one or a few blocks per piece of furniture, all turned by the same 1.75° about the vertical. The boxes are in Controls' `ros2_ws/src/sim/ethrc_sim/environments/hangar/hangar_proxy.npz` (a git-lfs file: run `git lfs pull` in the Controls checkout), and its spawn point, `HANGAR_SPAWN` in `ethrc_sim/environments.py`, is (-4.42, 3.48) m, open floor 1.35 m from the nearest box. humanoid-sim does not copy the file: you pass its path.
+Controls' hangar is such a room. Its MuJoCo simulation stands the robot among 470 boxes fitted to a scan of the ETHRC hangar: 82 wall slabs and one or a few blocks per piece of furniture, all turned by the same 1.75° about the vertical. The boxes are in Controls' `src/sim/ethrc_sim/environments/hangar/hangar_proxy.npz` (a git-lfs file: run `git lfs pull` in the Controls checkout), and its spawn point, `HANGAR_SPAWN` in `ethrc_sim/environments.py`, is (-4.42, 3.48) m, open floor 1.35 m from the nearest box. humanoid-sim does not copy the file: you pass its path.
 
 ### The file
 
@@ -187,7 +187,7 @@ The boxes become USD `Cube` prims with the physics collision API, under `/World/
 A robot standing at the spawn point of the hangar:
 
 ```bash
-python examples/scene_stand.py --scene <controls>/ros2_ws/src/sim/ethrc_sim/environments/hangar/hangar_proxy.npz \
+python examples/scene_stand.py --scene <controls>/src/sim/ethrc_sim/environments/hangar/hangar_proxy.npz \
   --spawn -4.42 3.48 --seconds 10 --device cuda:0 --rrd outputs/hangar_v1.rrd
 ```
 
@@ -229,7 +229,7 @@ The texture packs every triangle on its own patch, so a decimated mesh cannot ke
 | `examples/scene_stand.py --scan-mesh ... --draw ... --detail ...` | A robot standing in the scan |
 
 ```bash
-H=<controls>/ros2_ws/src/sim/ethrc_sim/environments/hangar
+H=<controls>/src/sim/ethrc_sim/environments/hangar
 python examples/scene_stand.py --scene $H/hangar_proxy.npz --spawn -4.42 3.48 --scan-mesh $H/hangar_visual.obj \
   --scan-texture $H/hangar_visual.png --scan-floor-texture $H/hangar_floor.png --seconds 6 --device cuda:0 \
   --rrd outputs/hangar_v1_scan.rrd
@@ -367,7 +367,7 @@ Every part but the spawn points is optional. The colliding set carries the colli
 For Controls' hangar, with its spawn point on open floor (`HANGAR_SPAWN`) and the one under the gantry:
 
 ```bash
-H=<controls>/ros2_ws/src/sim/ethrc_sim/environments/hangar
+H=<controls>/src/sim/ethrc_sim/environments/hangar
 humanoid-sim splat-usd $H/hangar_splat.ply outputs/rooms/hangar_splat.usdc --half --parts examples/hangar_crane_parts.json
 humanoid-sim room-usd outputs/rooms/hangar.usda --boxes $H/hangar_proxy.npz --collision hangar_hulls.npz \
   --scan-mesh $H/hangar_visual.obj --scan-texture $H/hangar_visual.png --scan-floor-texture $H/hangar_floor.png \

@@ -15,7 +15,7 @@ resources:
   disk_size: 300
 
 file_mounts:
-  /data/hangar: ../../ETHRC-Humanoid-Controls/ros2_ws/src/sim/ethrc_sim/environments/hangar
+  /data/hangar: ../../ETHRC-Humanoid-Controls/src/sim/ethrc_sim/environments/hangar
 
 envs:
   CMD: "nvidia-smi"

@@ -12,15 +12,15 @@ The V1's humanoid-sim plant is on Controls' `master`, in Python. A C++ plant hos
 
 | File | Role |
 |---|---|
-| `ros2_ws/src/sim/ethrc_fake_ethercat/ethrc_fake_ethercat/plant_host.py` | The plant host; `--physics humanoid-sim` runs `run_segment` |
-| `ros2_ws/src/sim/ethrc_fake_ethercat/ethrc_fake_ethercat/sim_segment.py` | `SegmentPlant` (EPOS4 demands to SI, one stamped exchange per bus frame, disturbances), `mti_samples` (the sim's IMU samples as the device reports them), `SegmentTestControl` and `SegmentStandingTruth` (test seams and oracle) |
-| `ros2_ws/src/sim/ethrc_fake_ethercat/ethrc_fake_ethercat/mti_can.py` | `MtiCanEmitter`: each IMU sample as the MTi-610's CAN output on a vcan |
-| `ros2_ws/src/sim/ethrc_sim/ethrc_sim/humanoid_sim/` | Vendored `plant_abi.py` and `plant_abi.h`, `SegmentClient` (`client.py`) and the IMU mount (`frames.py`), shared with the G1 lane |
+| `src/sim/ethrc_fake_ethercat/ethrc_fake_ethercat/plant_host.py` | The plant host; `--physics humanoid-sim` runs `run_segment` |
+| `src/sim/ethrc_fake_ethercat/ethrc_fake_ethercat/sim_segment.py` | `SegmentPlant` (EPOS4 demands to SI, one stamped exchange per bus frame, disturbances), `mti_samples` (the sim's IMU samples as the device reports them), `SegmentTestControl` and `SegmentStandingTruth` (test seams and oracle) |
+| `src/sim/ethrc_fake_ethercat/ethrc_fake_ethercat/mti_can.py` | `MtiCanEmitter`: each IMU sample as the MTi-610's CAN output on a vcan |
+| `src/sim/ethrc_sim/ethrc_sim/humanoid_sim/` | Vendored `plant_abi.py` and `plant_abi.h`, `SegmentClient` (`client.py`) and the IMU mount (`frames.py`), shared with the G1 lane |
 | `scripts/sim/launch.py` | `--plant humanoid-sim --sim-segment PATH --sim-wait S` |
 | `scripts/sim/humanoid_sim_lane.py` | The lane end to end in two containers |
-| `ros2_ws/src/tests/ethrc_integration_tests/test/sim_fixture.py` | `plant_options`: `ETHRC_TEST_PLANT` and `ETHRC_TEST_SIM_SEGMENT` |
-| `ros2_ws/src/sim/ethrc_fake_ethercat/test/test_sim_segment.py` | Unit tests of the segment side against a stand-in sim |
-| `ros2_ws/src/sim/ethrc_fake_ethercat/test/test_sim_segment_live.py` | The adapter against a live sim (`ETHRC_TEST_HUMANOID_SIM_SEGMENT`, `ETHRC_TEST_HUMANOID_SIM_DESCRIPTION`) |
+| `src/tests/ethrc_integration_tests/test/sim_fixture.py` | `plant_options`: `ETHRC_TEST_PLANT` and `ETHRC_TEST_SIM_SEGMENT` |
+| `src/sim/ethrc_fake_ethercat/test/test_sim_segment.py` | Unit tests of the segment side against a stand-in sim |
+| `src/sim/ethrc_fake_ethercat/test/test_sim_segment_live.py` | The adapter against a live sim (`ETHRC_TEST_HUMANOID_SIM_SEGMENT`, `ETHRC_TEST_HUMANOID_SIM_DESCRIPTION`) |
 
 The two ABI files are copied unchanged from `src/humanoid_sim/runtime/abi/`. Controls pins humanoid-sim as a submodule (`third_party/humanoid-sim`), and `test_vendored_abi_matches_humanoid_sim` (in `ethrc_sim`'s tests) compares both copies with the pinned checkout on every run: ABI major, minor and layout hash, then the files byte for byte (`HUMANOID_SIM_ROOT` overrides the location). When the ABI changes, copy both files again and move the pin; a different layout hash or major version makes `Segment.open` refuse the segment, and `just sim-isaac` runs the pinned humanoid-sim.
 
@@ -57,7 +57,7 @@ The plant host normally uses `SET_FIDELITY`, `APPLY_DISTURBANCE` (joint torques)
 humanoid-sim serve --segment /tmp/plant --device cpu --support suspended --truth-every 1 &
 ETHRC_TEST_HUMANOID_SIM_SEGMENT=/tmp/plant \
 ETHRC_TEST_HUMANOID_SIM_DESCRIPTION=/workspace/humanoid-sim/third_party/humanoid-urdf/ethrc_v1/actuators.yaml \
-  python -m pytest /controls/ros2_ws/src/sim/ethrc_fake_ethercat/test/test_sim_segment_live.py
+  python -m pytest /controls/src/sim/ethrc_fake_ethercat/test/test_sim_segment_live.py
 ```
 
 It steps the right elbow 0.2 rad with every drive in JVPT at its baseline gains and checks that the elbow gets there, that every drive, the ankle cranks included, applies `kp (target - q)` at rest, that the sim's IMU samples become the MTi-610's device samples reading gravity up on the still, upright base, each sample once, and that disabled drives apply no torque. It passes on Warp's CPU device.
@@ -163,12 +163,12 @@ Controls' G1 lane runs the production G1 host (`ethrc_body_host`) on its `LowCmd
 
 | File | Role |
 |---|---|
-| `ros2_ws/src/sim/ethrc_sim/ethrc_sim/humanoid_sim/` | Vendored `plant_abi.py` and `plant_abi.h`, and `SegmentClient`, the vendor-neutral side of the segment |
-| `ros2_ws/src/sim/ethrc_fake_unitree/ethrc_fake_unitree/sim_plant.py` | `SegmentUnitreePlant`, `SegmentPeer` and `KinematicHands` |
-| `ros2_ws/src/sim/ethrc_fake_unitree/ethrc_fake_unitree/plant_host.py` | `--physics humanoid-sim --sim-segment PATH --sim-wait S` |
+| `src/sim/ethrc_sim/ethrc_sim/humanoid_sim/` | Vendored `plant_abi.py` and `plant_abi.h`, and `SegmentClient`, the vendor-neutral side of the segment |
+| `src/sim/ethrc_fake_unitree/ethrc_fake_unitree/sim_plant.py` | `SegmentUnitreePlant`, `SegmentPeer` and `KinematicHands` |
+| `src/sim/ethrc_fake_unitree/ethrc_fake_unitree/plant_host.py` | `--physics humanoid-sim --sim-segment PATH --sim-wait S` |
 | `scripts/sim/launch.py` | `--bus unitree --plant humanoid-sim --sim-segment PATH` |
-| `ros2_ws/src/sim/ethrc_fake_unitree/test/test_sim_plant.py` | Unit tests against a stand-in sim |
-| `ros2_ws/src/sim/ethrc_fake_unitree/test/test_sim_plant_live.py` | The adapter against a live sim (`ETHRC_TEST_HUMANOID_SIM_SEGMENT`) |
+| `src/sim/ethrc_fake_unitree/test/test_sim_plant.py` | Unit tests against a stand-in sim |
+| `src/sim/ethrc_fake_unitree/test/test_sim_plant_live.py` | The adapter against a live sim (`ETHRC_TEST_HUMANOID_SIM_SEGMENT`) |
 | `scripts/sim/humanoid_sim_world.py` | The session's environment as `serve --scene --spawn` |
 | `scripts/sim/humanoid_sim_scenarios.py` | Controls' G1 scenarios on humanoid-sim, or on MuJoCo beside it |
 | `containers/compose.sim.humanoid-sim.yaml` | `just sim-isaac` (`SIM_ROBOT=g1` for the G1): the sim, its viewer and the stack |
@@ -213,7 +213,7 @@ humanoid-sim --robot g1_29dof_with_hand_rev_1_0 serve --segment /srv/hsim/plant 
 
 ```bash
 humanoid-sim --robot g1_29dof_with_hand_rev_1_0 serve --segment /tmp/plant --device cpu --support suspended --truth-every 1 &
-ETHRC_TEST_HUMANOID_SIM_SEGMENT=/tmp/plant python -m pytest /controls/ros2_ws/src/sim/ethrc_fake_unitree/test/test_sim_plant_live.py
+ETHRC_TEST_HUMANOID_SIM_SEGMENT=/tmp/plant python -m pytest /controls/src/sim/ethrc_fake_unitree/test/test_sim_plant_live.py
 ```
 
 It steps the left knee 0.2 rad with every motor at its deploy gains and checks that the knee gets there, that every motor applies `kp (target - q)` at rest, that the IMU reads a still, upright pelvis, and that limp motors apply no torque. It passes on Warp's CPU device.
