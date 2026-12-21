@@ -7,12 +7,14 @@
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 URDF_PIN=caf36916811c9f6fd84db9a549ad16d47a1b152d
+# Controls as v9's evaluations had it (2026-12-17): later masters moved ros2_ws/src
+CONTROLS_PIN=${CONTROLS_PIN:-94c2cb0ea0bd1c23a4ef7585969b5e1ac3fde1c9}
 command -v uv > /dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh > /dev/null
 clone() {
   [ -d "$2/.git" ] || git clone -q "https://x-access-token:${GH_TOKEN}@github.com/ETHRoboticsClub/$1.git" "$2"
   git -C "$2" fetch -q origin && git -C "$2" checkout -q "${3:-origin/HEAD}"
 }
-clone ETHRC-Humanoid-Controls "$HOME/controls" origin/master
+clone ETHRC-Humanoid-Controls "$HOME/controls" "$CONTROLS_PIN"
 clone humanoid-urdf "$HOME/humanoid-urdf" "$URDF_PIN"
 clone ETHRC-Humanoid-WholeBodyControl "$HOME/wbc"
 D=$HOME/controls/ros2_ws/src/description/humanoid-urdf

@@ -283,6 +283,8 @@ class ZedView:
             t[OWNER[n]] = torch.tensor([d[0], d[1], 0.0], device=D, dtype=torch.float32)
         vis = TASK_OBJECTS[task] + tuple(look.get("show", ()))
         hide = tuple(OWNER[n] for n in ss.NAMES[1:] if n not in vis)
+        if look.get("basket_as", {}).get("kind") == "hide":  # not seen at all, its contact shadow too
+            hide = hide + (OWNER["basket"],)
         Rb = torch.tensor(quat_R(bodies[:, 3:]), device=D, dtype=torch.float32)
         tb = torch.tensor(bodies[:, :3], device=D, dtype=torch.float32)
         robot_look = look.get("robot", LOOK_MID)
