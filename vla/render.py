@@ -174,6 +174,37 @@ class Robot:
         return [P, q, S.contiguous(), torch.ones(len(P), device=D), rgb]
 
 
+def box_points(size, step: float = 0.004, seed: int = 0):
+    """An open cardboard box standing on z = 0, centred on the origin, its long side along x: the points, outward normals
+    and shade (the inside darker, more so lower down) of its walls, both faces (the inside one 4 mm in), the walls' top
+    edges and the inside of its floor."""
+    lx, ly, h = size
+    th = 0.004
+    P, N, S = [], [], []
+
+    def face(u0, u1, v0, v1, at, axes, normal, shade):
+        u, v = np.meshgrid(np.arange(u0 + step / 2, u1, step), np.arange(v0 + step / 2, v1, step))
+        p = np.zeros((u.size, 3))
+        p[:, axes[0]], p[:, axes[1]], p[:, axes[2]] = u.ravel(), v.ravel(), at
+        P.append(p)
+        N.append(np.tile(normal, (len(p), 1)))
+        S.append(shade(p))
+
+    out = lambda p: np.ones(len(p))  # noqa: E731
+    inner = lambda p: 0.55 + 0.25 * p[:, 2] / h  # noqa: E731
+    for sgn in (1.0, -1.0):
+        face(-ly / 2, ly / 2, 0, h, sgn * lx / 2, (1, 2, 0), (sgn, 0, 0), out)
+        face(-ly / 2 + th, ly / 2 - th, th, h, sgn * (lx / 2 - th), (1, 2, 0), (-sgn, 0, 0), inner)
+        face(-lx / 2, lx / 2, 0, h, sgn * ly / 2, (0, 2, 1), (0, sgn, 0), out)
+        face(-lx / 2 + th, lx / 2 - th, th, h, sgn * (ly / 2 - th), (0, 2, 1), (0, -sgn, 0), inner)
+        face(-ly / 2, ly / 2, h - step, h, sgn * (lx / 2 - th / 2), (1, 2, 0), (0, 0, 1), lambda p: 0.95 * out(p))
+        face(-lx / 2, lx / 2, h - step, h, sgn * (ly / 2 - th / 2), (0, 2, 1), (0, 0, 1), lambda p: 0.95 * out(p))
+    face(-lx / 2 + th, lx / 2 - th, -ly / 2 + th, ly / 2 - th, th, (0, 1, 2), (0, 0, 1), lambda p: 0.55 * out(p))
+    P, N, S = np.concatenate(P), np.concatenate(N), np.concatenate(S)
+    S = S * np.random.default_rng(seed).normal(1.0, 0.03, len(S))  # the board's grain
+    return P, N, S
+
+
 class ZedView:
     """The scene, the robot and the lens, built once; ``frame`` draws one ZED (or observer) image."""
 
@@ -191,6 +222,43 @@ class ZedView:
         self.Ko = ss.cam(UP * OW, UP * OH, 62)  # the observer too is rendered at twice its size and area-averaged
         self.color = camera_color.load(assets)  # the robot camera's colours from the phone's, if calibrated
         self._sel = {}
+        self._box = {}
+
+    def stand_in(self, kind: dict, R, t, eye):
+        """ood.py's stand-ins for the basket (look["basket_as"]): kind "paint" (its own shape in another colour), "box" (an
+        open box of size [x, y, height] m on the basket's place, in its colour; rgb "basket" = the basket's orange) or
+        "hide" (nothing seen; the physics keep the basket). (opacities, extra Gaussians, paint) for Scene.render."""
+        s, b = self.scene, OWNER["basket"]
+        rgb = kind.get("rgb", "basket")
+        if rgb == "basket":
+            k = (s.own == b) & (s.op > 0.3)
+            rgb = (0.5 + 0.28209 * s.sh[k, 0, :]).clamp(0, 1).median(0).values.tolist()
+        if kind["kind"] == "paint":
+            return None, None, {b: tuple(rgb)}
+        op = torch.where(s.own == b, torch.zeros_like(s.op), s.op)
+        if kind["kind"] == "hide":
+            return op, None, None
+        size = tuple(float(x) for x in kind["size"])
+        if size not in self._box:
+            rim = np.array(self.cfg["objects"]["basket"]["rim_corners_local"])  # the rim's corners about its middle
+            c = rim.mean(0)
+            yaw = math.atan2(*(rim[0] - rim[1])[::-1])
+            Pl, Nl, Sl = box_points(size)
+            Rz = yaw_R(yaw)
+            Pf = Pl @ Rz.T + np.array(self.cfg["objects"]["basket"]["filmed_origin_m"]) + np.array([c[0], c[1], 0.0])
+            tt = lambda a: torch.tensor(a, device=D, dtype=torch.float32)  # noqa: E731
+            self._box[size] = (tt(Pf), tt(Nl @ Rz.T), tt(Sl))
+        Pf, Nf, Sh = self._box[size]
+        P, Nw = Pf @ R[b].T + t[b], Nf @ R[b].T
+        Vd = torch.nn.functional.normalize(torch.as_tensor(eye, device=D, dtype=torch.float32) - P, dim=1)
+        lit = 0.62 + 0.25 * Nw[:, 2].clamp(min=0) + 0.25 * (Nw * Vd).sum(1).clamp(min=0)
+        col = (torch.tensor(rgb, device=D, dtype=torch.float32) * (Sh * lit)[:, None]).clamp(0, 1)
+        q = torch.stack([1 + Nw[:, 2], -Nw[:, 1], Nw[:, 0], torch.zeros_like(Nw[:, 0])], 1)
+        bad = q[:, 0] < 1e-5
+        q[bad] = torch.tensor([0.0, 1.0, 0.0, 0.0], device=D)
+        q = torch.nn.functional.normalize(q, dim=1)
+        sz = torch.tensor([0.0028, 0.0028, 0.0004], device=D).expand(len(P), 3).contiguous()
+        return op, [P, q, sz, torch.ones(len(P), device=D), col], None
 
     def frame(self, bodies: np.ndarray, body_names: list, objects: dict, rfr: np.ndarray, task: str, head_rad: float,
               look: dict | None = None, observer: bool = False) -> np.ndarray:
@@ -218,11 +286,21 @@ class ZedView:
         Rb = torch.tensor(quat_R(bodies[:, 3:]), device=D, dtype=torch.float32)
         tb = torch.tensor(bodies[:, :3], device=D, dtype=torch.float32)
         robot_look = look.get("robot", LOOK_MID)
+
+        def with_stand_in(extra, eye):  # (extra, opacities, paint) with ood.py's stand-in for the basket, if any
+            if "basket_as" not in look or OWNER["basket"] in hide:
+                return extra, None, None
+            op, box, paint = self.stand_in(look["basket_as"], R, t, eye)
+            if box is not None:
+                extra = [torch.cat([a, b]) for a, b in zip(extra, box)]
+            return extra, op, paint
+
         if observer:
             eye = (rfr @ np.array([-0.75, -1.05, 1.55, 1.0]))[:3]
             To = ss.look(eye, (rfr @ np.array([0.45, 0.05, 0.85, 1.0]))[:3])
-            extra = self.robot.gaussians(Rb[sel], tb[sel], rfr, robot_look, eye)
-            io, _, _ = self.scene.render(To, self.Ko, UP * OW, UP * OH, R, t, hide=hide, extra=extra, mode="RGB")
+            extra, op, paint = with_stand_in(self.robot.gaussians(Rb[sel], tb[sel], rfr, robot_look, eye), eye)
+            io, _, _ = self.scene.render(To, self.Ko, UP * OW, UP * OH, R, t, hide=hide, extra=extra, mode="RGB", op=op,
+                                         paint=paint)
             io = self.cv2.resize(io.clamp(0, 1).cpu().numpy(), (OW, OH), interpolation=self.cv2.INTER_AREA)
             return (io * 255).astype(np.uint8)
         torso = body_names.index("torso_link")
@@ -236,9 +314,9 @@ class ZedView:
         Twc = np.eye(4)
         Twc[:3, :3] = Tc[:3, :3] @ OPTICAL
         Twc[:3, 3] = Tc[:3, 3]
-        extra = self.robot.gaussians(Rb[sel], tb[sel], rfr, robot_look, Twc[:3, 3])
+        extra, op, paint = with_stand_in(self.robot.gaussians(Rb[sel], tb[sel], rfr, robot_look, Twc[:3, 3]), Twc[:3, 3])
         im, _, _ = self.scene.render(torch.tensor(Twc, device=D, dtype=torch.float32), self.Kc, self.ew, self.eh, R, t,
-                                     hide=hide, extra=extra, mode="RGB", cam="fisheye", rays=self.rays)
+                                     hide=hide, extra=extra, mode="RGB", cam="fisheye", rays=self.rays, op=op, paint=paint)
         im = self.cv2.remap(im.cpu().numpy(), self.mx, self.my, self.cv2.INTER_LINEAR,
                             borderMode=self.cv2.BORDER_CONSTANT)
         im = self.cv2.resize(im, (W, H), interpolation=self.cv2.INTER_AREA)

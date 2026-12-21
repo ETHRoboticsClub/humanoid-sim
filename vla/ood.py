@@ -82,6 +82,19 @@ for _k, (_unit, _values, _what) in PLACES.items():
 CONDITIONS["at_tape"] = dict(about="the robot and the things at the middle of the training episodes, placed by eye", place=dict(
     robot_back=-4.3, robot_left=3.0, basket_far=1.0, basket_turn=-10.0))
 
+# Stand-ins for the basket at the tape marks (12-21: the real one went missing). Only the look changes: the physics keep
+# the basket, so a drop counts where the basket would catch it (render.py's ZedView.stand_in).
+CARDBOARD = (0.62, 0.47, 0.31)
+BOX_M = (0.42, 0.29, 0.22)  # the basket's top is 43 x 29.5 cm, its foot 36 x 22, 22.5 cm high
+for _name, _about, _as in (
+    ("tape_cardboard_box", "an open cardboard box 42 x 29 x 22 cm instead of the basket", dict(kind="box", rgb=CARDBOARD, size=BOX_M)),
+    ("tape_orange_box", "an open box of the basket's orange, 42 x 29 x 22 cm, instead of it", dict(kind="box", rgb="basket", size=BOX_M)),
+    ("tape_brown_basket", "the basket coloured like cardboard (its own shape)", dict(kind="paint", rgb=CARDBOARD)),
+    ("tape_no_basket", "no basket seen (the physics keep it)", dict(kind="hide")),
+):
+    CONDITIONS[_name] = dict(about=f"at the tape marks, {_about}", place=dict(CONDITIONS["at_tape"]["place"]),
+                             look=dict(basket_as=_as))
+
 
 def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 200):
     """The pick's scene of a placement condition, as scene.draw_scene's: (the stance's yaw rad, room_from_robot [4x4],

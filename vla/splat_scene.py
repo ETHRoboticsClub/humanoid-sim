@@ -183,7 +183,7 @@ class Scene:
         z=(TOP-e[2])/torch.where(d[...,2].abs()>1e-6,d[...,2],torch.full_like(d[...,2],-1e-6)); p=e[:2]+z[...,None]*d[...,:2]
         hit=(z>0)&(p[...,0].abs()<.40)&(p[...,1].abs()<.695)
         return torch.where(hit,z,torch.full_like(z,float('inf')))
-    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True,cam='pinhole',rays=None):
+    def render(s,T_wc,K,W,H,R=None,t=None,hide=(),rgb=None,bg=(0,0,0),scale=1.,op=None,extra=None,mode='RGB+ED',layered=True,cam='pinhole',rays=None,paint=None):
         """R [10,3,3], t [10,3]: every thing's pose, p -> R p + t (None: where it stood). cam: gsplat's camera model
         ('pinhole' or 'fisheye', equidistant), rays: its pixels' rays for the table's hit test (table_depth).
         layered: the room and the things (with extra, the robot) are rasterized apart and put together by depth, so that
@@ -195,6 +195,11 @@ class Scene:
         else: dirs=P-eye
         dirs=torch.where(s.az[:,None],dirs*torch.tensor([-1.,-1.,1.],device=D),dirs)
         if rgb is None: rgb=s.sh_rgb(torch.nn.functional.normalize(dirs,dim=1))
+        if paint:  # thing i -> (r, g, b): repainted in that colour, its own light and shade kept (ood.py's stand-ins)
+            rgb=rgb.clone()
+            for i,c in paint.items():
+                k=s.own==i; L=rgb[k].mean(1,keepdim=True); ref=L[s.op[k]>.3].median().clamp(min=1e-3)
+                rgb[k]=(torch.tensor(c,device=D,dtype=torch.float32)*(L/ref)).clamp(0,1)
         o=s.op if op is None else op
         for i in hide: o=torch.where(s.own==i,torch.zeros_like(o),o)
         S=s.S*scale
