@@ -565,7 +565,9 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
 # where it stood and let go, the open hand back out to the right and home. Its foot goes up `lift` m, is held there
 # hold_s, and comes down to set_dz over the table (a few millimetres: SONIC's tracking would otherwise press it into the
 # top) up to set_off from where it stood.
-LIFT = dict(lift=(0.10, 0.16), hold_s=(0.4, 0.9), set_off=(0.0, 0.03), set_dz=0.008)
+# 12-22 set-down sweep (seeds 700-705): the hand opening in place tipped 4 of 5 over (it rose as it opened and dragged
+# the thermos' top); opening while the palm draws 4 cm back off the thermos set 4 of 5 down upright
+LIFT = dict(lift=(0.10, 0.16), hold_s=(0.4, 0.9), set_off=(0.0, 0.03), set_dz=0.008, open_s=0.8, open_dz=0.0, open_away=0.04)
 LIFT_SET_MAX_M = 0.06  # a lift is kept when the thermos stands within this of where it stood, upright, let go
 
 
@@ -590,7 +592,10 @@ def plan_lift(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     down = base + np.array([r_ * math.cos(a_), r_ * math.sin(a_), 0.0])
     up_dz, set_dz = grip.lift_m, o["set_dz"]
     above = base + delta + off_palm + np.array([0.0, 0.0, grip.height_m + grip.approach_m])
-    retreat_to = down + np.array([-0.02, -0.08, 0.0])  # as the pick's: out to the right, off the palm's side
+    # while it opens, the palm may go down (open_dz < 0: SONIC lifts the opening hand) and away from the thermos (along
+    # the palm's normal, open_away)
+    away = -R[:, 1] * o["open_away"] + np.array([0.0, 0.0, o["open_dz"]])
+    retreat_to = down + away + np.array([-0.02, -0.08, 0.0])  # as the pick's: out to the right, off the palm's side
 
     def tool(p, dz):
         return transform(R, p + np.array([0.0, 0.0, grip.height_m + dz]) - TRACK_BIAS)
@@ -613,9 +618,9 @@ def plan_lift(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
         if name == "lower":
             return tool(down, up_dz + (set_dz - up_dz) * s)
         if name == "open":
-            return tool(down, set_dz)
+            return tool(down + away * quintic(s), set_dz)
         if name == "retreat":
-            return tool(down + (retreat_to - down) * s, set_dz + 0.05 * s)
+            return tool(down + away + (retreat_to - down - away) * s, set_dz + 0.05 * s)
         raise KeyError(name)
 
     ho, hc = np.array(HAND_OPEN), np.array(o["closed"])
@@ -636,7 +641,7 @@ def plan_lift(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
     phases = [("settle", RELAX_S), ("reach", sp(1.4, 1.8)), ("descend", sp(1.2, 1.5)),
               ("close", o["close_s"]), ("squeeze", o["squeeze_s"]), ("lift", sp(1.0, 1.4)), ("hold", sp(*o["hold_s"])),
-              ("lower", sp(1.1, 1.5)), ("open", 0.6), ("retreat", 0.6), ("home", sp(1.4, 1.8))]
+              ("lower", sp(1.1, 1.5)), ("open", o["open_s"]), ("retreat", 0.6), ("home", sp(1.4, 1.8))]
     t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip,
                                                         check=bool(o.get("check")),
                                                         chains=(("reach", "descend"), ("retreat", "home")),

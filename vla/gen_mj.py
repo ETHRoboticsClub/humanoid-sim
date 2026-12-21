@@ -165,7 +165,7 @@ def main() -> None:
     from ethrc_policy_core.sonic.runtime import PlannerInput, Reference, SonicRuntime, Source, VelocityInput
     from kinematics import Urdf
     from camera import thermos_axis, torso_to_camera
-    from plan import plan_episode
+    from plan import ARM_JOINTS, plan_episode, quintic
     from scene import draw_scene
 
     urdf_path = desc_dir / f"{ROBOT}_description" / f"{ROBOT}.urdf"
@@ -431,6 +431,20 @@ def main() -> None:
         # closed loop: re-solve the arm from the measured pelvis every 10 ticks while the hand goes down to the grip
         # (until it closes), while it lowers the thermos and while it pushes, then play the rest from there
         CLOSE_LOOP = {"descend": len(tags), "lower": len(tags), "sweep": len(tags), "push": len(tags)}
+        # the lift sets the thermos down until its foot meets the table, then the arm stays where it was (SONIC's lag, 5
+        # ticks, back) while the hand opens, and fades back to the plan over the retreat: SONIC's tracking error would
+        # otherwise press a thermos that slid in the hand into the table, and tip it over when let go
+        touchdown = None
+
+        def thermos_down() -> bool:
+            i = obj_ids["thermos"]
+            for c in data.contact[:data.ncon]:
+                b1, b2 = int(model.geom_bodyid[c.geom1]), int(model.geom_bodyid[c.geom2])
+                if i in (b1, b2):
+                    o = b2 if b1 == i else b1
+                    if o not in robot_set and o not in obj_by_body and c.dist < 0.002:
+                        return True
+            return False
         rec = {k: [] for k in ("t", "q_body", "dq_body", "q_hand_left", "q_hand_right", "target_body",
                                "target_hand_left", "target_hand_right", "token", "base_quat_wxyz", "base_pos",
                                "ang_vel_b", "init_base_quat", "init_ref_quat", "ref_body", "objects", "bodies")}
@@ -472,12 +486,28 @@ def main() -> None:
             renderer = mujoco.Renderer(model, 360, 640)
             cam = mujoco.MjvCamera()
             mujoco.mjv_defaultFreeCamera(model, cam)
-            cam.lookat[:] = [0.35, 0.0, 0.85]
-            cam.distance, cam.azimuth, cam.elevation = 2.0, -135.0, -20.0
+            yaw0 = math.atan2(P0[1, 0], P0[0, 0])  # behind the robot's right shoulder, at the hand (the wall is beyond)
+            cam.lookat[:] = [*(P0[:2, 3] + np.array([[math.cos(yaw0), -math.sin(yaw0)], [math.sin(yaw0), math.cos(yaw0)]])
+                               @ [0.45, -0.12]), 0.85]
+            cam.distance, cam.azimuth, cam.elevation = 1.4, math.degrees(yaw0) + 70.0, -30.0
             viewer = imageio.get_writer(out / f"ep_{ep:05d}_mujoco.mp4", fps=HZ, codec="libx264", macro_block_size=8)
         for k in range(T):
             i = min(k, len(plan.t) - 1)
-            if k < len(tags) and tags[k] in CLOSE_LOOP and k % 10 == 0:
+            if (args.task == "lift" and plan_opts.get("touchdown", True) and touchdown is None and k < len(tags)
+                    and tags[k] == "lower" and thermos_down()):
+                touchdown = k
+                kf = max(k - 5, tags.index("lower"))
+                kl = max(kk for kk, tg in enumerate(tags) if tg == "lower") + 1
+                ko = max(kk for kk, tg in enumerate(tags) if tg == "open") + 1
+                kr = ko + tags.count("retreat")
+                gap = {j: plan.body[j][kf] - plan.body[j][kl - 1] for j in ARM_JOINTS}
+                for j in ARM_JOINTS:  # the rest of the lower held, the opening as planned from there, then back to the plan
+                    plan.body[j][k:kl] = plan.body[j][kf]
+                    plan.body[j][kl:ko] += gap[j]
+                    for kk in range(ko, kr):
+                        plan.body[j][kk] += gap[j] * (1.0 - quintic((kk - ko + 1) / (kr - ko)))
+                inject({n: plan.body[n][k:] for n in names}, base_h)
+            if k < len(tags) and tags[k] in CLOSE_LOOP and k % 10 == 0 and not (touchdown is not None and tags[k] == "lower"):
                 Pn = np.eye(4)
                 Pn[:3, :3] = data.xmat[pelvis].reshape(3, 3)
                 Pn[:3, 3] = data.xpos[pelvis]
