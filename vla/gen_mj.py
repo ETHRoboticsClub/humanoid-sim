@@ -52,6 +52,23 @@ SHOVE_MAX_M, TILT_HELD_MAX_DEG = 0.03, 25.0
 TOUCH_OK = {"pick": "thermos", "push_basket": "basket", "lift": "thermos"}
 # a lift is kept when the thermos' foot rose this far (and the plan's lift less 4 cm)
 LIFT_MIN_M = 0.06
+STAND_UP_GAIN = 0.5  # of the held thermos' lean taken out at each closed-loop step (every 10 ticks)
+STAND_UP_MAX_DEG = 25.0
+
+
+def _rotvec(v) -> np.ndarray:
+    th = float(np.linalg.norm(v))
+    if th < 1e-12:
+        return np.eye(3)
+    k = np.asarray(v) / th
+    K = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * K @ K
+
+
+def _rot_axis_angle(R: np.ndarray):
+    th = math.acos(np.clip((np.trace(R) - 1) / 2, -1, 1))
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    return v / max(np.linalg.norm(v), 1e-12), th
 
 
 def _tilt_deg(q) -> float:
@@ -435,6 +452,11 @@ def main() -> None:
         # ticks, back) while the hand opens, and fades back to the plan over the retreat: SONIC's tracking error would
         # otherwise press a thermos that slid in the hand into the table, and tip it over when let go
         touchdown = None
+        # and while it holds and lowers it, the hand turns about the grip so the thermos stands straight (SONIC's wrist
+        # and the grip let it lean 5-15 deg ahead; leaning over 11 deg when set down, it tipped over as the hand let go)
+        stand_up = np.eye(3)
+        if args.task == "lift":
+            CLOSE_LOOP["hold"] = len(tags)
 
         def thermos_down() -> bool:
             i = obj_ids["thermos"]
@@ -513,7 +535,19 @@ def main() -> None:
                 Pn[:3, 3] = data.xpos[pelvis]
                 corr = np.linalg.inv(Pn) @ P0
                 # every later target moves with it, so the reference never jumps back
-                plan.replan(k, len(tags), corr, {j: plan.body[j][max(k - 1, 0)] for j in plan.body})
+                rot = None
+                if args.task == "lift" and tags[k] in ("hold", "lower") and plan_opts.get("stand_up", STAND_UP_GAIN) > 0:
+                    a = P0[:3, :3].T @ data.xmat[obj_ids["thermos"]].reshape(3, 3)[:, 2]  # its axis, in the plan's frame
+                    e = np.cross(a, [0.0, 0.0, 1.0])
+                    if np.linalg.norm(e) > 1e-6:
+                        ang = math.atan2(np.linalg.norm(e), a[2]) * plan_opts.get("stand_up", STAND_UP_GAIN)
+                        stand_up = _rotvec(e / np.linalg.norm(e) * ang) @ stand_up
+                        total = math.acos(np.clip((np.trace(stand_up) - 1) / 2, -1, 1))
+                        if total > math.radians(STAND_UP_MAX_DEG):  # never more than this off the plan's hand
+                            w_, v_ = _rot_axis_angle(stand_up)
+                            stand_up = _rotvec(w_ * math.radians(STAND_UP_MAX_DEG))
+                    rot = stand_up
+                plan.replan(k, len(tags), corr, {j: plan.body[j][max(k - 1, 0)] for j in plan.body}, rot=rot)
                 pos = {n: plan.body[n][k:] for n in names}
                 inject(pos, base_h)
             stt = state(t_ns)

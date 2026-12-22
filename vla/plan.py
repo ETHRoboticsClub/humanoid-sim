@@ -38,9 +38,10 @@ class Plan:
     ik: object = None
     rest: dict = field(default_factory=dict)
 
-    def replan(self, k0: int, k1: int, corr: np.ndarray, q_now: dict) -> None:
+    def replan(self, k0: int, k1: int, corr: np.ndarray, q_now: dict, rot: np.ndarray | None = None) -> None:
         """Re-solve ticks k0..k1 (those with a tool target) with every target moved by ``corr`` (the planning frame in
-        the pelvis's present frame), seeded from ``q_now``: closes the loop on where SONIC's hips went."""
+        the pelvis's present frame), seeded from ``q_now``: closes the loop on where SONIC's hips went. ``rot`` turns
+        each target about its own point first (the lift: the held thermos stood up straight)."""
         seed = dict(self.rest)
         seed.update(q_now)
         tags = self.info.get("tags", [])
@@ -66,6 +67,9 @@ class Plan:
             if T is None:
                 continue
             transit = k < len(tags) and tags[k] in TRANSIT
+            if rot is not None:
+                T = T.copy()
+                T[:3, :3] = rot @ T[:3, :3]
             q, pe, re = self.ik.solve(corr @ T, seed, rest=self.rest, weights=WAIST_COST, iterations=30 if transit else 200)
             seed = q
             for j in ARM_JOINTS:
