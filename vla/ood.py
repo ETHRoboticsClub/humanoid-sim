@@ -141,7 +141,7 @@ def box_geometry(cfg: dict, size, wall_m: float = 0.005):
     return out, {"points": np.concatenate(pieces), "counts": np.full(len(pieces), 8)}
 
 
-def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 200):
+def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 200, eye_scale: dict | None = None):
     """The pick's scene of a placement condition, as scene.draw_scene's: (the stance's yaw rad, room_from_robot [4x4],
     name -> (xy, yaw) in the room, name -> room pose [4x4])."""
     from scene import _gap_m, _on_table, yaw_R
@@ -150,7 +150,8 @@ def place_scene(cfg: dict, place: dict, rng: np.random.Generator, tries: int = 2
     ahead, left = np.array([math.cos(h), math.sin(h)]), np.array([-math.sin(h), math.cos(h)])
     off = lambda k: place.get(k, 0.0)  # noqa: E731
     for _ in range(tries):
-        eye = lambda k: float(rng.uniform(-EYE[k], EYE[k]))  # noqa: E731
+        E = {**EYE, **(eye_scale or {})}
+        eye = lambda k: float(rng.uniform(-E[k], E[k]))  # noqa: E731
         yaw = math.radians(off("robot_turn") + eye("robot_deg"))
         rfr = np.eye(4)
         rfr[:3, :3] = yaw_R(h + yaw)

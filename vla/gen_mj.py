@@ -152,9 +152,18 @@ def main() -> None:
     p.add_argument("--plan-opts", default="{}", help="JSON overrides of plan.py's PICK knobs")
     p.add_argument("--walk", action="store_true", help="start 0.6-1.0 m back from the stance and walk up to it first "
                    "(SONIC's planner, velocity commands), then do the task")
+    p.add_argument("--start", choices=("defaults", "planner"), default="defaults",
+                   help="defaults: SONIC holds its default pose 1.5 s before the task; planner: as the robot starts, SONIC's "
+                        "planner idle stand for --idle-seconds, then serve.py's entry tokens (assets/entry_tokens.npy)")
+    p.add_argument("--idle-seconds", type=float, default=4.0)
+    p.add_argument("--near-tape", type=float, default=0.0,
+                   help="this share of the episodes placed about the robot test's tape marks (ood.py at_tape, scattered "
+                        "twice as wide as by eye) instead of the task's wide draw")
     p.add_argument("--stance-x", type=float, nargs=2, help="the stance's offset toward the table, drawn in [LO, HI] m "
                    "(scene.json's stance x_m otherwise): -0.06 0 stands 0.40-0.46 m from the edge, the far half")
     args = p.parse_args()
+    entry_raw = np.load(Path(args.assets) / "entry_tokens.npy").astype(np.float32)  # serve.py's entry, for --start planner
+    entry_pad = np.concatenate([entry_raw, np.repeat(entry_raw[-1:], 60, 0)])
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     src, desc_dir = Path(args.controls), Path(args.desc)
@@ -179,7 +188,7 @@ def main() -> None:
     import ethrc_sim.unitree_plant as up
     from ethrc_policy_core.robot_state import RobotState
     from ethrc_policy_core.sonic import motion as motions
-    from ethrc_policy_core.sonic.runtime import PlannerInput, Reference, SonicRuntime, Source, VelocityInput
+    from ethrc_policy_core.sonic.runtime import LatentInput, PlannerInput, Reference, SonicRuntime, Source, VelocityInput
     from kinematics import Urdf
     from camera import thermos_axis, torso_to_camera
     from plan import ARM_JOINTS, plan_episode, quintic
@@ -242,8 +251,17 @@ def main() -> None:
         t_wall = time.time()
         # ---- the draw: where the robot stands at the table, where the objects are, how they feel ----
         task = cfg["tasks"][args.task]
-        yaw, off, room_from_robot, drawn, poses, n_draws = draw_scene(cfg, args.task, rng, None if args.walk else feasible,
-                                                                      args.walk)
+        if args.near_tape > 0 and rng.random() < args.near_tape:
+            import ood
+            yaw, room_from_robot, drawn, poses = ood.place_scene(cfg, ood.CONDITIONS["at_tape"]["place"], rng,
+                                                                 eye_scale=dict(robot_m=0.04, robot_deg=6.0, thing_m=0.04))
+            off, n_draws = np.zeros(2), 1
+            for n in [n for n in drawn if n not in task["objects"]]:  # the lift has no basket
+                drawn.pop(n)
+                poses.pop(n)
+        else:
+            yaw, off, room_from_robot, drawn, poses, n_draws = draw_scene(cfg, args.task, rng,
+                                                                          None if args.walk else feasible, args.walk)
         robot_from_room = np.linalg.inv(room_from_robot)
         placed = {n: robot_from_room @ T for n, T in poses.items()}
         draw = {"stance_offset_m": off.round(4).tolist(), "stance_yaw_deg": round(math.degrees(yaw), 2), "scene_draws": n_draws}
@@ -417,14 +435,33 @@ def main() -> None:
             if not arrived:
                 print("EP", ep, "did not arrive", flush=True)
                 continue
-        inject({n: np.full(75, defaults[n]) for n in names}, 0.75)
         zs = []
-        for k in range(75):
-            tg = runtime.step(state(t_ns), t_ns)
-            tick(tg or defaults, open_hands)
-            t_ns += int(1e9 / HZ)
-            if k >= 40:
-                zs.append(float(data.xpos[pelvis][2]))
+        if args.start == "planner":  # as on the robot: SONIC's planner idle stand, then serve.py's entry (hands open)
+            every = round(runtime.bundle.control_frequency_hz / runtime.bundle.planner.planner_frequency_hz)
+            n_idle, body = int(args.idle_seconds * HZ), defaults
+            for k in range(n_idle + len(entry_raw)):
+                if k < n_idle:
+                    runtime.set_reference(Reference(k + 1, 10**18, PlannerInput("idle", 0.0)))
+                    if k % every == 0:
+                        runtime.planner_tick()
+                elif k == n_idle:
+                    runtime.set_reference(Reference(k + 1, 10**18, LatentInput(round(t_ns * HZ / 1e9), "sonic.nvidia.com/v1.1",
+                                                                              entry_pad)))
+                tg = runtime.step(state(t_ns), t_ns)
+                body = tg or body
+                tick(body, open_hands)
+                t_ns += int(1e9 / HZ)
+                if k >= n_idle + len(entry_raw) - 30:  # the entry's last 0.6 s: it holds SONIC's defaults
+                    zs.append(float(data.xpos[pelvis][2]))
+            draw["start"] = "planner"
+        else:
+            inject({n: np.full(75, defaults[n]) for n in names}, 0.75)
+            for k in range(75):
+                tg = runtime.step(state(t_ns), t_ns)
+                tick(tg or defaults, open_hands)
+                t_ns += int(1e9 / HZ)
+                if k >= 40:
+                    zs.append(float(data.xpos[pelvis][2]))
         base_h = float(np.mean(zs))
         # ---- the plan, in the pelvis frame (the robot frame lifted by the working pelvis height) ----
         pelvis_T = np.eye(4)
