@@ -95,7 +95,7 @@ def _segments(phases: list[tuple[str, float]]) -> list[tuple[str, float, float]]
 
 
 def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, linear=(), pitch_max=None, check=False,
-          chains=(), boxes=()):
+          chains=(), boxes=(), done=None):
     """Targets per tick: the tool (grip point in the palm) along tool_at(phase, s), the right hand along hand_at. s eases
     in and out of each phase (quintic), except in the ``linear`` phases, which shape their own motion across phases,
     and in ``chains``: runs of phases the hand goes through as one motion, not stopping between them. A chain's path
@@ -104,7 +104,8 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
     The reach (from the relaxed arm to the first tool pose) and the way home (from the last one) go in joint space,
     straight or bent through a raised posture, wherever the open hand then stays clear of the ``boxes`` (each its top
     face's frame in the pelvis frame, its half sizes and its height above that frame: the table's top, the basket);
-    else along the bridge below.
+    else along the bridge below. With ``done`` (the right arm's shoulder and elbow angles, as RELAXED's) the way home ends
+    there instead of at the relaxed arm, and a "done" phase holds it.
     With check, only whether the arm can follow: every CHECK_STRIDE-th tick, each solved fully, and no trajectory."""
     ik = FrameIK(urdf, PALM_LINK, ARM_JOINTS, tool=transform(p=grip.point_in_palm))
     # the waist may not lean back past BACK_LEAN_MAX: the IK otherwise leant it back 12-20 deg whenever the hand came
@@ -127,6 +128,10 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
     q_relax = dict(home)
     q_relax.update(zip(ARM_JOINTS, end))
     T_relax = ik.pose(q_relax)
+    q_done = dict(q_relax)  # where the way home ends
+    for k_, v in (done or {}).items():
+        q_done[f"right_{k_}"] = -v if "roll" in k_ else v
+    T_done = ik.pose(q_done)
     # the IK's rest posture is the relaxed arm: with SONIC's standing arm there it bent the elbow less and leant the
     # waist back up to 18 deg to bring the hand home (the 12-11 pilot)
     rest = dict(q_relax)
@@ -143,10 +148,11 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
         u = 1.0 - s if back else s  # progress from the relaxed arm to the first (or, home, the last) tool pose
         Tf = T_back if back else T_first
         wz, wxy, wr = quintic(min(u / 0.75, 1.0)), quintic(max((u - 0.25) / 0.75, 0.0)), quintic(max((u - 0.3) / 0.7, 0.0))
-        p = T_relax[:3, 3].copy()
-        p[:2] += (Tf[:2, 3] - T_relax[:2, 3]) * wxy
-        p[2] += (Tf[2, 3] - T_relax[2, 3]) * wz
-        return transform(_slerp(T_relax[:3, :3], Tf[:3, :3], wr), p)
+        T0 = T_done if back else T_relax
+        p = T0[:3, 3].copy()
+        p[:2] += (Tf[:2, 3] - T0[:2, 3]) * wxy
+        p[2] += (Tf[2, 3] - T0[2, 3]) * wz
+        return transform(_slerp(T0[:3, :3], Tf[:3, :3], wr), p)
     def path(name, s):
         T = tool_at(name, s)
         if T is None and name in ("reach", "home"):
@@ -209,7 +215,7 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
             q1 = ik.solve(T_first, q0, rest=rest, weights=WAIST_COST)[0]
             vias = [bridge(0.5, False), bridge(0.7, False)]
         else:
-            q1 = dict(q_relax)
+            q1 = dict(q_done)
             vias = [bridge(0.5, True), bridge(0.3, True)]
         a0, a1 = (np.array([q[j] for j in ARM_JOINTS]) for q in (q0, q1))
         # a cubic in joint space: straight, else with the elbow bent further as it leaves and as it arrives (the hand
@@ -259,6 +265,9 @@ def _play(urdf, home, names, phases, tool_at, hand_at, grip, rng_rest=None, line
             seed = dict(q)
             last_arm = np.array([q[j] for j in ARM_JOINTS])
             target = ik.pose(q)
+        elif target is None and name == "done":  # the arm stays where the way home left it
+            q = dict(seed)
+            q.update(zip(ARM_JOINTS, last_arm))
         elif target is None:  # joint-space: the settle, from SONIC's standing arm to the relaxed one
             a = start + (end - start) * s  # (it went to the first tool pose here before: a jerk at the start)
             q = dict(seed)
@@ -571,7 +580,13 @@ def plan_pick(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
 # top) up to set_off from where it stood.
 # 12-22 set-down sweep (seeds 700-705): the hand opening in place tipped 4 of 5 over (it rose as it opened and dragged
 # the thermos' top); opening while the palm draws 4 cm back off the thermos set 4 of 5 down upright
-LIFT = dict(lift=(0.10, 0.16), hold_s=(0.4, 0.9), set_off=(0.0, 0.03), set_dz=0.008, open_s=0.8, open_dz=0.0, open_away=0.04)
+# 12-22 lift1: after the way home the robot looks as it did before the task (the relaxed arm, the thermos standing), and
+# the policy began the lift again (from SONIC's idle start, with 6 s left, 13 of 20 episodes ended holding it or knocked
+# over). The way home now ends lower (done_arm: the forearm let down, done) and the arm stays there for done_s, so the
+# end looks different from the start and has its own frames: staying still. (Rolled in 0.25 the thumb brushed the hip on
+# the way down in 2 of 14 pilots: 0.4.)
+LIFT = dict(lift=(0.10, 0.16), hold_s=(0.4, 0.9), set_off=(0.0, 0.03), set_dz=0.008, open_s=0.8, open_dz=0.0, open_away=0.04,
+            done_arm=dict(shoulder_pitch_joint=0.25, shoulder_roll_joint=0.4, elbow_joint=1.35), done_s=(3.0, 4.0))
 LIFT_SET_MAX_M = 0.06  # a lift is kept when the thermos stands within this of where it stood, upright, let go
 
 
@@ -607,7 +622,7 @@ def plan_lift(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
     def tool_at(name, s):
         if name == "__first__":
             return transform(R, above)
-        if name in ("settle", "reach", "home"):
+        if name in ("settle", "reach", "home", "done"):
             return None
         if name == "descend":
             return tool(base + wob(s) + off_palm, grip.approach_m * (1 - s))
@@ -640,16 +655,20 @@ def plan_lift(urdf, home, objs, cfg, rng, names, opts=None) -> Plan:
             return hc
         if name == "open":
             return hc + (ho - hc) * s
+        if name == "done":
+            return ho * 0.0
         return ho * (1 - s)
 
     sp = lambda a, b: rng.uniform(a, b)  # noqa: E731
     phases = [("settle", RELAX_S), ("reach", sp(1.4, 1.8)), ("descend", sp(1.2, 1.5)),
               ("close", o["close_s"]), ("squeeze", o["squeeze_s"]), ("lift", sp(1.0, 1.4)), ("hold", sp(*o["hold_s"])),
               ("lower", sp(1.1, 1.5)), ("open", o["open_s"]), ("retreat", 0.6), ("home", sp(1.4, 1.8))]
+    if o["done_arm"]:
+        phases.append(("done", sp(*o["done_s"])))
     t, body, hand, worst, tags, tools, ik, rest = _play(urdf, home, names, phases, tool_at, hand_at, grip,
                                                         check=bool(o.get("check")),
                                                         chains=(("reach", "descend"), ("retreat", "home")),
-                                                        boxes=_boxes(objs, cfg))
+                                                        boxes=_boxes(objs, cfg), done=o["done_arm"])
     if worst[0] > 0.015 or worst[1] > 0.15:
         return Plan(False, f"ik {worst[0]:.3f} m {worst[1]:.2f} rad in {worst[2]}")
     if o.get("check"):
